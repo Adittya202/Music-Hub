@@ -329,6 +329,13 @@ legend { padding: 0 .4rem; color: var(--amber); font-weight: 700; font-size: .85
 @media (max-width: 720px) { .card-grid-2 { grid-template-columns: 1fr; } }
 .course-card { display: flex; flex-direction: column; padding: 0; overflow: hidden; transition: transform .2s, border-color .2s; }
 .course-card:hover { transform: translateY(-4px); border-color: rgba(242, 165, 65, .4); }
+.course-card-click { cursor: pointer; }
+.course-card.is-locked-card { opacity: .88; border-color: rgba(255, 214, 160, .14); }
+.course-card.is-locked-card:hover { transform: translateY(-2px); border-color: rgba(226, 19, 110, .45); }
+.course-card.is-locked-card .course-cover { filter: saturate(.45) brightness(.85); }
+.dash-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.25rem; }
+@media (max-width: 960px) { .dash-grid-3 { grid-template-columns: 1fr; } }
+.playlist-row-active td { background: rgba(242, 165, 65, .09) !important; }
 .course-cover { position: relative; height: 170px; display: grid; place-items: center; overflow: hidden;
   background: radial-gradient(220px 140px at 50% 0, rgba(255, 210, 127, .45), transparent 70%), linear-gradient(160deg, #3a2516, #1b120b); }
 .course-cover.cover-electric { background: radial-gradient(220px 140px at 50% 0, rgba(255, 122, 89, .4), transparent 70%), linear-gradient(160deg, #3a1714, #170b0a); }

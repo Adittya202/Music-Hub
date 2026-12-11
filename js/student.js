@@ -1,292 +1,516 @@
 /* ==========================================================================
    gitStrum club — js/student.js
    --------------------------------------------------------------------------
-   STUDENT VIEWS:
-     - Dashboard: payment status card, course/playlist status, and the
-       "studio" (video player + playlist library showing ONLY permitted
-       lessons; locked lessons are shown without their URL + a reason).
-     - Profile: view name & Login ID, edit display name/phone/email,
-       change password. (Also used by the admin for their own account.)
-   Re-renders are "soft": the <video> element is only rebuilt when the
-   selected lesson changes, so playback is not interrupted by unrelated
-   data changes — but it IS removed instantly if access is revoked.
+   STUDENT PORTAL:
+     - Dashboard (#/dashboard) : Payment Status, Enrolled Course names, and
+       Student Details (name, Login ID, phone, email). No videos here.
+     - Courses (#/courses)     : Displays the 2 courses (gitStrum101 &
+       gitStrum220) side by side. Clicking a locked course prompts the user
+       to pay via bKash to unlock; clicking an unlocked course opens its
+       playlist (#/courses/pl_101 or #/courses/pl_220).
+     - Course Playlist         : Same clean card + table layout as Admin's
+       portal; clicking any permitted video plays it from IndexedDB.
+     - Profile (#/profile)     : Edit display name, phone, email & password.
    ========================================================================== */
 (function (global) {
   'use strict';
-  const { $, esc, icon, illus, fmtDate, fmtDateTime, money, statusBadge, readForm, toast } = UI;
+
+  const { $, esc, icon, illus, fmtDate, fmtDateTime, fmtBytes, money, statusBadge, readForm, toast, openModal, navigate } = UI;
 
   const state = {
     userId: null,
+    courseId: null,
     currentVideoId: null,
-    renderedKey: null,      // id|url of the video currently mounted in the player
-    showLocked: true,
-    openPlaylists: new Set(),
-    focusPlaylistId: null
+    renderedKey: null
   };
 
-  /* ------------------------------------------------------------------ *
-   * Dashboard
-   * ------------------------------------------------------------------ */
-  function shellHTML() {
+  function studentTabsHTML(active) {
     return `
-      <div class="page container">
-        <header class="page-head">
-          <div>
-            <p class="kicker">Student dashboard</p>
-            <h1 id="dash-greeting"></h1>
-            <p class="muted" id="dash-sub"></p>
-          </div>
-          <svg class="head-art" viewBox="0 0 120 320" aria-hidden="true"><use href="#ill-mic"></use></svg>
-        </header>
-        <div class="dash-cards">
-          <article class="card" id="dash-payment" aria-live="polite"></article>
-          <article class="card" id="dash-courses"></article>
-        </div>
-        <section class="studio" id="studio" aria-label="Lesson player">
-          <article class="card studio-player">
-            <div id="player-slot"></div>
-            <div class="player-meta" id="player-meta"></div>
-          </article>
-          <aside class="card studio-list" aria-label="My playlists">
-            <div class="studio-list-head">
-              <h3>${icon('music')} My playlists</h3>
-              <label class="check small" title="Show lessons that are locked for you"><input type="checkbox" id="toggle-locked" checked> <span>Show locked</span></label>
-            </div>
-            <div id="library"></div>
-          </aside>
-        </section>
-      </div>`;
+      <nav class="admin-tabs" aria-label="Student portal">
+        <a class="admin-tab${active === 'dashboard' ? ' active' : ''}" href="#/dashboard">${icon('wallet')} Dashboard</a>
+        <a class="admin-tab${active === 'courses' ? ' active' : ''}" href="#/courses">${icon('film')} Courses</a>
+        <a class="admin-tab${active === 'profile' ? ' active' : ''}" href="#/profile">${icon('user')} Profile</a>
+      </nav>`;
   }
 
-  function bindDashboard(root) {
-    root.addEventListener('click', e => {
-      const user = Auth.currentUser();
-      if (!user) return;
-      const play = e.target.closest('[data-play]');
-      if (play) {
-        selectVideo(play.dataset.play, user, true);
-        return;
-      }
-      const tog = e.target.closest('[data-toggle-pl]');
-      if (tog) {
-        const id = tog.dataset.togglePl;
-        if (state.openPlaylists.has(id)) state.openPlaylists.delete(id); else state.openPlaylists.add(id);
-        renderLibrary(user);
-        return;
-      }
-      const act = e.target.closest('[data-dash]');
-      if (!act) return;
-      if (act.dataset.dash === 'complete' && state.currentVideoId) {
-        const done = Store.toggleProgress(user.id, state.currentVideoId);
-        toast(done ? 'Lesson marked complete. Nice work!' : 'Marked as not complete.', done ? 'success' : 'info', 2200);
-      } else if (act.dataset.dash === 'next') {
-        const next = neighbour(user, 1);
-        if (next) selectVideo(next.id, user, true);
-      } else if (act.dataset.dash === 'prev') {
-        const prev = neighbour(user, -1);
-        if (prev) selectVideo(prev.id, user, true);
-      }
-    });
-    root.addEventListener('change', e => {
-      if (e.target.id === 'toggle-locked') {
-        state.showLocked = e.target.checked;
-        const user = Auth.currentUser(); if (user) renderLibrary(user);
-      }
-    });
+  function clearActivePlayer() {
+    const slot = $('#course-player-slot');
+    if (slot) UI.revokePlayerBlob(slot);
+    state.currentVideoId = null;
+    state.renderedKey = null;
   }
 
-  /** All lessons this student can play, in playlist order. */
-  function playableList(user) {
-    return Store.listPlaylists().flatMap(p => Auth.accessibleVideos(user, p));
-  }
-  function neighbour(user, dir) {
-    const list = playableList(user);
-    const i = list.findIndex(v => v.id === state.currentVideoId);
-    return i < 0 ? null : list[i + dir] || null;
-  }
-
-  function selectVideo(id, user, scroll) {
-    const v = Store.getVideo(id);
-    if (!v || !Auth.canAccessVideo(user, v)) { toast(Auth.lockReason(user, v) || 'This lesson is locked.', 'warn'); return; }
-    state.currentVideoId = id;
-    state.openPlaylists.add(v.playlistId);
-    renderPlayer(user);
-    renderLibrary(user);
-    if (scroll) {
-      const slot = $('#player-slot');
-      if (slot && (slot.getBoundingClientRect().top < 0 || window.innerWidth < 1000)) slot.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  }
-
+  /* ------------------------------------------------------------------ *
+   * 1. Student Dashboard (NO videos — details, payment & enrolled courses)
+   * ------------------------------------------------------------------ */
   function renderDashboard(user) {
+    clearActivePlayer();
     const root = $('#view-student');
-    if (state.userId !== user.id) {
-      // new student logged in on this tab -> reset per-student UI state
-      Object.assign(state, { userId: user.id, currentVideoId: null, renderedKey: null, showLocked: true, openPlaylists: new Set() });
-      root.innerHTML = '';
-    }
-    if (!root.querySelector('#studio')) {
-      root.innerHTML = shellHTML();
-      if (!root.dataset.bound) { bindDashboard(root); root.dataset.bound = '1'; }
-    }
     const status = Auth.paymentStatus(user);
-    $('#dash-greeting').textContent = `Hey ${user.displayName}, ready to strum?`;
-    $('#dash-sub').innerHTML = `Login ID <code>${esc(user.loginId)}</code> · ${statusBadge(status)}`;
-    renderPaymentCard(user, status);
-    renderCourseCard(user);
-    renderPlayer(user);
-    renderLibrary(user);
-  }
-
-  function renderPaymentCard(user, status) {
-    const p = user.payment;
+    const p = user.payment || {};
     const pendingReq = Store.listRequests('new').find(r => r.userId === user.id);
-    const msg = {
-      paid: `<div class="callout ok">${icon('check')}<p>Your access is active${p.validUntil ? ` until <strong>${fmtDate(p.validUntil)}</strong>` : ''}. Enjoy your lessons!</p></div>`,
-      pending: `<div class="callout warn">${icon('bell')}<p>We're verifying your bKash payment. Your lessons unlock automatically once the admin approves it.</p></div>`,
-      expired: `<div class="callout bad">${icon('alert')}<p>Your access period has ended. Renew with bKash to keep watching your playlists.</p></div>`
-    }[status];
-    $('#dash-payment').innerHTML = `
-      <h3>${icon('wallet')} Payment status</h3>
-      <div class="status-big">${statusBadge(status)}</div>
-      <dl class="kv">
-        <dt>bKash TrxID</dt><dd class="mono">${esc(p.trxId || '—')}</dd>
-        <dt>Last payment</dt><dd>${fmtDate(p.lastPaymentDate)}</dd>
-        <dt>Amount</dt><dd>${p.amount ? money(p.amount) : '—'}</dd>
-        <dt>Access valid until</dt><dd>${fmtDate(p.validUntil)}</dd>
-      </dl>
-      ${msg}
-      ${pendingReq ? `<p class="small muted" style="margin-top:.8rem">${icon('info')} Proof <code>${esc(pendingReq.trxId)}</code> submitted ${fmtDateTime(pendingReq.createdAt)} — awaiting verification.</p>` : ''}
-      <div class="row" style="margin-top:1rem">
-        <button class="btn ${status === 'paid' ? '' : 'btn-bkash'}" type="button" data-action="open-bkash">${icon('wallet')} ${status === 'paid' ? 'Pay for more lessons' : status === 'expired' ? 'Renew via bKash' : 'Submit bKash payment proof'}</button>
-      </div>`;
-  }
+    const courses = Store.listPlaylists();
 
-  function renderCourseCard(user) {
-    const playlists = Store.listPlaylists();
-    const items = playlists.map(p => {
-      const a = Auth.playlistAccess(user, p);
-      const done = Store.listVideos(p.id).filter(v => user.progress[v.id] && Auth.canAccessVideo(user, v)).length;
+    const payCallout = {
+      paid: `<div class="callout ok">${icon('check')}<p>Your access is active${p.validUntil ? ` until <strong>${fmtDate(p.validUntil)}</strong>` : ''}.</p></div>`,
+      pending: `<div class="callout warn">${icon('bell')}<p>Your bKash payment is pending verification. Courses unlock once approved.</p></div>`,
+      expired: `<div class="callout bad">${icon('alert')}<p>Your access period has expired. Renew via bKash to unlock your courses.</p></div>`
+    }[status];
+
+    const courseRows = courses.map(c => {
+      const a = Auth.playlistAccess(user, c);
       const badge = {
         full: `<span class="badge badge-ok">${icon('unlock')} Unlocked</span>`,
-        partial: `<span class="badge badge-info">${a.unlocked} of ${a.total} lessons</span>`,
+        partial: `<span class="badge badge-info">${a.unlocked}/${a.total} videos</span>`,
         awaiting: `<span class="badge badge-warn">Pending payment</span>`,
         locked: `<span class="badge badge-muted">${icon('lock')} Locked</span>`
       }[a.state];
-      const pct = a.total ? Math.round((a.unlocked / a.total) * 100) : (a.state === 'full' ? 100 : 0);
-      return `<li>
-          <div><strong>${esc(p.title)}</strong><small>${esc(p.level)} · ${a.total} video${a.total === 1 ? '' : 's'}${a.unlocked ? ` · ${done} completed` : ''}</small></div>
+      return `
+        <li>
+          <div><strong>${esc(c.title)}</strong><small>${esc(c.level)}</small></div>
           ${badge}
-          <div class="progress" title="${a.unlocked} of ${a.total} videos unlocked"><span style="width:${pct}%"></span></div>
         </li>`;
     }).join('');
-    const unlocked = playableList(user).length;
-    $('#dash-courses').innerHTML = `
-      <h3>${icon('music')} Enrolled courses</h3>
-      <p class="muted small" style="margin:0">${unlocked} video${unlocked === 1 ? '' : 's'} unlocked for you. Courses not in your plan stay locked until the admin grants them.</p>
-      <ul class="course-status">${items}</ul>`;
+
+    const unlockedNames = courses
+      .filter(c => {
+        const st = Auth.playlistAccess(user, c).state;
+        return st === 'full' || st === 'partial';
+      })
+      .map(c => c.title);
+
+    root.innerHTML = `
+      <div class="page container">
+        <header class="page-head">
+          <div>
+            <p class="kicker">Student portal</p>
+            <h1>Welcome, ${esc(user.displayName)}</h1>
+            <p class="muted">Login ID <code>${esc(user.loginId)}</code> · ${statusBadge(status)}</p>
+          </div>
+          <a class="btn btn-primary" href="#/courses">${icon('film')} Go to Courses</a>
+        </header>
+
+        ${studentTabsHTML('dashboard')}
+
+        <div class="dash-grid-3">
+          <article class="card" id="dash-details">
+            <h3>${icon('user')} Student details</h3>
+            <dl class="kv">
+              <dt>Full name</dt><dd>${esc(user.name)}</dd>
+              <dt>Display name</dt><dd>${esc(user.displayName)}</dd>
+              <dt>Login ID</dt><dd class="mono">${esc(user.loginId)}</dd>
+              <dt>Phone</dt><dd>${esc(user.phone || '—')}</dd>
+              <dt>Email</dt><dd>${esc(user.email || '—')}</dd>
+              <dt>Joined</dt><dd>${fmtDate(user.createdAt)}</dd>
+            </dl>
+            <a class="btn btn-sm" href="#/profile">${icon('edit')} Edit profile</a>
+          </article>
+
+          <article class="card" id="dash-payment" aria-live="polite">
+            <h3>${icon('wallet')} Payment status</h3>
+            <div class="status-big">${statusBadge(status)}</div>
+            <dl class="kv">
+              <dt>bKash TrxID</dt><dd class="mono">${esc(p.trxId || '—')}</dd>
+              <dt>Last payment</dt><dd>${fmtDate(p.lastPaymentDate)}</dd>
+              <dt>Amount</dt><dd>${p.amount ? money(p.amount) : '—'}</dd>
+              <dt>Valid until</dt><dd>${fmtDate(p.validUntil)}</dd>
+            </dl>
+            ${payCallout}
+            ${pendingReq ? `<p class="small muted" style="margin-top:.8rem">${icon('info')} Proof <code>${esc(pendingReq.trxId)}</code> submitted ${fmtDateTime(pendingReq.createdAt)} — awaiting verification.</p>` : ''}
+            <div class="row" style="margin-top:1rem">
+              <button class="btn ${status === 'paid' ? '' : 'btn-bkash'}" type="button" data-action="open-bkash">${icon('wallet')} ${status === 'paid' ? 'Pay / unlock another course' : status === 'expired' ? 'Renew via bKash' : 'Submit bKash payment proof'}</button>
+            </div>
+          </article>
+
+          <article class="card" id="dash-courses">
+            <h3>${icon('music')} Enrolled courses</h3>
+            <p class="muted small" style="margin:0">${unlockedNames.length ? `Active access: <strong>${esc(unlockedNames.join(', '))}</strong>` : 'No active unlocked courses yet.'}</p>
+            <ul class="course-status">${courseRows}</ul>
+            <div class="row" style="margin-top:1rem">
+              <a class="btn btn-primary btn-sm" href="#/courses">${icon('play')} Open Courses</a>
+            </div>
+          </article>
+        </div>
+      </div>`;
   }
 
-  /** Mount/refresh the video player. Rebuilds only when the lesson or uploaded file changes. */
-  function renderPlayer(user) {
-    const slot = $('#player-slot'), meta = $('#player-meta');
-    const list = playableList(user);
-    let v = state.currentVideoId ? Store.getVideo(state.currentVideoId) : null;
+  /* ------------------------------------------------------------------ *
+   * 2. Student Courses Portal (#/courses & #/courses/:courseId)
+   * ------------------------------------------------------------------ */
+  function openPayToUnlockModal(course, user) {
+    const s = Store.getSettings();
+    const status = Auth.paymentStatus(user);
+    const hasGrant = Auth.hasPlaylistGrant(user, course.id);
+    const msg = hasGrant && status === 'pending'
+      ? `Your bKash payment for ${course.title} is still pending verification. Submit payment proof or wait for admin approval to unlock.`
+      : hasGrant && status === 'expired'
+        ? `Your access to ${course.title} has expired. Please renew via bKash (${money(s.courseFee)}) to unlock this course again.`
+        : `${course.title} is currently locked for your account. Pay the course fee (${money(s.courseFee)}) via bKash and submit your TrxID to unlock all videos in ${course.title}.`;
 
-    if (v && !Auth.canAccessVideo(user, v)) {
-      // Access was revoked (or payment expired) while this lesson was open.
-      toast('Your access to this video was updated by the admin.', 'warn');
-      v = null; state.currentVideoId = null;
-    }
-    if (!v && state.focusPlaylistId) {
-      v = list.find(x => x.playlistId === state.focusPlaylistId) || null;
-      state.openPlaylists.add(state.focusPlaylistId);
-      state.focusPlaylistId = null;
-    }
-    if (!v) v = list.find(x => !user.progress[x.id]) || list[0] || null;
-
-    if (!v) {
-      state.currentVideoId = null;
-      const status = Auth.paymentStatus(user);
-      const hasUnlockedCourse = Store.listPlaylists().some(p => Auth.canAccessPlaylist(user, p));
-      const emptyKey = `empty:${status}:${hasUnlockedCourse}`;
-      if (state.renderedKey !== emptyKey) {
-        UI.revokePlayerBlob(slot);
-        state.renderedKey = emptyKey;
+    openModal({
+      kicker: 'Course locked',
+      title: `Unlock ${course.title}`,
+      size: 'sm',
+      body: `
+        <div class="callout warn" style="margin-bottom:1rem">
+          ${icon('lock')}
+          <p>${esc(msg)}</p>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" type="button" data-close>Close</button>
+          <button class="btn btn-bkash" type="button" data-pay-unlock>${icon('wallet')} Pay with bKash to unlock</button>
+        </div>`,
+      onMount: (el, api) => {
+        el.querySelector('[data-close]').onclick = () => api.close();
+        el.querySelector('[data-pay-unlock]').onclick = () => {
+          api.close();
+          UI.openBkashModal({ playlists: [course.id] });
+        };
       }
-      const text = status === 'pending' ? 'Your bKash payment is pending verification. Your courses will unlock automatically once approved.'
-        : status === 'expired' ? 'Your access has expired. Renew via bKash and your courses will be back instantly.'
-        : hasUnlockedCourse ? 'Your course is unlocked! Videos will appear here as soon as the instructor uploads them.'
-        : 'No courses are unlocked for your account yet. The admin will grant access shortly.';
-      slot.innerHTML = `<div class="player-frame"><div class="player-empty ${hasUnlockedCourse ? '' : 'locked'}">${icon(hasUnlockedCourse ? 'film' : 'lock')}<p><strong>${hasUnlockedCourse ? 'Waiting for videos' : 'Nothing to play yet'}</strong><br>${esc(text)}</p>
-        ${status !== 'paid' ? `<button class="btn btn-bkash btn-sm" type="button" data-action="open-bkash">${icon('wallet')} Pay with bKash</button>` : ''}</div></div>`;
-      meta.innerHTML = `<p class="muted small" style="margin:0">${icon('info')} Your courses (gitStrum101 &amp; gitStrum220) are listed on the right.</p>`;
+    });
+  }
+
+  function bindCoursesEvents(root) {
+    root.addEventListener('click', e => {
+      const user = Auth.currentUser();
+      if (!user) return;
+
+      // Clicking one of the 2 side-by-side course cards
+      const card = e.target.closest('[data-course-card]');
+      if (card) {
+        const cid = card.dataset.courseCard;
+        const course = Store.getPlaylist(cid);
+        if (!course) return;
+        const a = Auth.playlistAccess(user, course);
+        if (a.state === 'full' || a.state === 'partial') {
+          navigate(`/courses/${cid}`);
+        } else {
+          openPayToUnlockModal(course, user);
+        }
+        return;
+      }
+
+      // Clicking Watch on a permitted video inside a course playlist
+      const playBtn = e.target.closest('[data-watch-video]');
+      if (playBtn) {
+        const vid = playBtn.dataset.watchVideo;
+        const v = Store.getVideo(vid);
+        if (!v || !Auth.canAccessVideo(user, v)) {
+          const course = v ? Store.getPlaylist(v.playlistId) : null;
+          if (course) openPayToUnlockModal(course, user);
+          else toast('Pay via bKash to unlock this video.', 'warn');
+          return;
+        }
+        state.currentVideoId = vid;
+        renderCoursePlayer(user, Store.getPlaylist(v.playlistId), true);
+        renderCourseTableRows(user, Store.getPlaylist(v.playlistId));
+        return;
+      }
+
+      // Clicking a locked video button inside a partially unlocked course
+      const lockBtn = e.target.closest('[data-locked-video]');
+      if (lockBtn) {
+        const course = Store.getPlaylist(lockBtn.dataset.lockedVideo);
+        if (course) openPayToUnlockModal(course, user);
+        return;
+      }
+
+      // Player controls (prev / complete / next / close)
+      const act = e.target.closest('[data-cplay]');
+      if (!act) return;
+      const course = state.courseId ? Store.getPlaylist(state.courseId) : null;
+      if (!course) return;
+      const playable = Auth.accessibleVideos(user, course);
+      const idx = playable.findIndex(v => v.id === state.currentVideoId);
+
+      if (act.dataset.cplay === 'close') {
+        clearActivePlayer();
+        const wrap = $('#course-player-card');
+        if (wrap) wrap.hidden = true;
+        renderCourseTableRows(user, course);
+      } else if (act.dataset.cplay === 'complete' && state.currentVideoId) {
+        const done = Store.toggleProgress(user.id, state.currentVideoId);
+        toast(done ? 'Video marked complete!' : 'Marked as not complete.', done ? 'success' : 'info', 2000);
+      } else if (act.dataset.cplay === 'prev' && idx > 0) {
+        state.currentVideoId = playable[idx - 1].id;
+        renderCoursePlayer(user, course, true);
+        renderCourseTableRows(user, course);
+      } else if (act.dataset.cplay === 'next' && idx >= 0 && idx < playable.length - 1) {
+        state.currentVideoId = playable[idx + 1].id;
+        renderCoursePlayer(user, course, true);
+        renderCourseTableRows(user, course);
+      }
+    });
+  }
+
+  function renderCourses(user, path) {
+    const root = $('#view-courses');
+    if (!root.dataset.bound) {
+      bindCoursesEvents(root);
+      root.dataset.bound = '1';
+    }
+
+    if (state.userId !== user.id) {
+      clearActivePlayer();
+      state.userId = user.id;
+      state.courseId = null;
+    }
+
+    const seg = String(path || '').replace(/^\/courses\/?/, '').split('/')[0];
+    const selectedCourse = seg ? Store.getPlaylist(seg) : null;
+
+    if (!selectedCourse) {
+      clearActivePlayer();
+      state.courseId = null;
+      renderCourseChooser(root, user);
       return;
     }
 
-    state.currentVideoId = v.id;
-    state.openPlaylists.add(v.playlistId);
+    if (state.courseId !== selectedCourse.id) {
+      clearActivePlayer();
+      state.courseId = selectedCourse.id;
+    }
+
+    renderCoursePlaylist(root, user, selectedCourse);
+  }
+
+  /** Two courses displayed side by side (gitStrum101 & gitStrum220). */
+  function renderCourseChooser(root, user) {
+    const courses = Store.listPlaylists();
+    const cards = courses.map(p => {
+      const videos = Store.listVideos(p.id);
+      const a = Auth.playlistAccess(user, p);
+      const unlocked = a.state === 'full' || a.state === 'partial';
+
+      const chip = a.state === 'full'
+        ? `<span class="badge badge-ok lock-chip">${icon('unlock')} Unlocked</span>`
+        : a.state === 'partial'
+          ? `<span class="badge badge-info lock-chip">${a.unlocked}/${a.total} unlocked</span>`
+          : a.state === 'awaiting'
+            ? `<span class="badge badge-warn lock-chip">${icon('lock')} Pending payment</span>`
+            : `<span class="badge badge-muted lock-chip">${icon('lock')} Locked</span>`;
+
+      const cta = unlocked
+        ? `<span class="btn btn-primary">${icon('play')} Open playlist</span>`
+        : `<span class="btn btn-bkash">${icon('lock')} Pay to unlock</span>`;
+
+      return `
+        <article class="card course-card course-card-click${unlocked ? '' : ' is-locked-card'}" data-course-card="${esc(p.id)}" role="button" tabindex="0">
+          <div class="course-cover cover-${esc(p.cover)}">${illus(p.cover)}<span class="badge badge-amber no-dot">${esc(p.level)}</span>${chip}</div>
+          <div class="course-body">
+            <h3>${esc(p.title)}</h3>
+            <div class="course-meta"><span>${icon('film')} ${videos.length} video${videos.length === 1 ? '' : 's'}</span></div>
+            <p>${esc(p.description)}</p>
+            ${cta}
+          </div>
+        </article>`;
+    }).join('');
+
+    root.innerHTML = `
+      <div class="page container">
+        <header class="page-head">
+          <div>
+            <p class="kicker">My courses</p>
+            <h1>gitStrum101 &amp; gitStrum220</h1>
+            <p class="muted">Click an unlocked course to open its video playlist. Locked courses require bKash payment to unlock.</p>
+          </div>
+        </header>
+
+        ${studentTabsHTML('courses')}
+
+        <div class="card-grid card-grid-2" id="student-course-grid">${cards}</div>
+      </div>`;
+
+    // Keyboard accessibility (Enter / Space) on the 2 course cards
+    root.querySelectorAll('[data-course-card]').forEach(el => {
+      el.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); }
+      });
+    });
+  }
+
+  /** Unlocked course playlist view — displayed in the same clean style as Admin's portal. */
+  function renderCoursePlaylist(root, user, course) {
+    const a = Auth.playlistAccess(user, course);
+    const hasAccess = a.state === 'full' || a.state === 'partial';
+
+    if (!hasAccess) {
+      clearActivePlayer();
+      const s = Store.getSettings();
+      root.innerHTML = `
+        <div class="page container">
+          <header class="page-head">
+            <div>
+              <p class="kicker">Course locked</p>
+              <h1>${esc(course.title)}</h1>
+            </div>
+            <a class="btn btn-sm" href="#/courses">← Back to Courses</a>
+          </header>
+          ${studentTabsHTML('courses')}
+          <article class="card">
+            <div class="empty">
+              ${icon('lock')}
+              <h3>${esc(course.title)} is locked</h3>
+              <p class="muted">Pay the course fee (${money(s.courseFee)}) via bKash and get admin verification to unlock this course's playlist.</p>
+              <div class="row" style="justify-content:center;margin-top:1rem">
+                <a class="btn" href="#/courses">← Back to Courses</a>
+                <button class="btn btn-bkash" type="button" data-action="open-bkash" data-playlist="${esc(course.id)}">${icon('wallet')} Pay with bKash to unlock</button>
+              </div>
+            </div>
+          </article>
+        </div>`;
+      return;
+    }
+
+    // Keep existing DOM shell if already viewing this same course so playback isn't interrupted
+    const sameShell = root.dataset.activeCourse === course.id && $('#course-playlist-tbody', root);
+    if (!sameShell) {
+      root.dataset.activeCourse = course.id;
+      const videos = Store.listVideos(course.id);
+      root.innerHTML = `
+        <div class="page container">
+          <header class="page-head">
+            <div>
+              <p class="kicker">Course playlist</p>
+              <h1>${esc(course.title)}</h1>
+              <p class="muted">${esc(course.description)}</p>
+            </div>
+            <a class="btn btn-sm" href="#/courses">← Back to Courses</a>
+          </header>
+
+          ${studentTabsHTML('courses')}
+
+          <article class="card studio-player" id="course-player-card" style="margin-bottom:1.25rem" hidden>
+            <div id="course-player-slot"></div>
+            <div class="player-meta" id="course-player-meta"></div>
+          </article>
+
+          <article class="card pl-admin">
+            <header class="pl-admin-head">
+              <span class="mini-cover">${illus(course.cover)}</span>
+              <div class="grow">
+                <div class="row">
+                  <h3>${esc(course.title)}</h3>
+                  <span class="badge badge-amber no-dot">${esc(course.level)}</span>
+                  <span class="badge badge-ok">${icon('unlock')} Unlocked</span>
+                </div>
+                <p class="small muted" style="margin:0" id="course-video-count">${videos.length} video${videos.length === 1 ? '' : 's'} — click any video below to watch</p>
+              </div>
+            </header>
+            <div id="course-playlist-body"></div>
+          </article>
+        </div>`;
+    }
+
+    renderCourseTableRows(user, course);
+    renderCoursePlayer(user, course, false);
+  }
+
+  function renderCourseTableRows(user, course) {
+    const body = $('#course-playlist-body');
+    const countEl = $('#course-video-count');
+    if (!body) return;
+    const videos = Store.listVideos(course.id);
+    if (countEl) {
+      countEl.textContent = `${videos.length} video${videos.length === 1 ? '' : 's'} — click any video below to watch`;
+    }
+
+    if (!videos.length) {
+      body.innerHTML = `<div class="empty">${icon('film')}<p>No videos have been uploaded to <strong>${esc(course.title)}</strong> yet. Check back soon!</p></div>`;
+      return;
+    }
+
+    const rows = videos.map((v, idx) => {
+      const canPlay = Auth.canAccessVideo(user, v);
+      const isPlaying = v.id === state.currentVideoId;
+      const done = !!user.progress[v.id];
+      return `
+        <tr class="${isPlaying ? 'playlist-row-active' : ''}">
+          <td data-label="#" style="width:42px">${idx + 1}</td>
+          <td data-label="Video title">
+            <strong>${esc(v.title)}</strong>
+            ${v.fileSize ? `<small>${fmtBytes(v.fileSize)}</small>` : ''}
+          </td>
+          <td data-label="Status">
+            ${!canPlay
+              ? `<span class="badge badge-muted">${icon('lock')} Locked</span>`
+              : isPlaying
+                ? `<span class="badge badge-amber">Now playing</span>`
+                : done
+                  ? `<span class="badge badge-ok">Completed</span>`
+                  : `<span class="badge badge-info">Ready</span>`}
+          </td>
+          <td class="actions">
+            ${canPlay
+              ? `<button class="btn btn-sm ${isPlaying ? 'btn-ok' : 'btn-primary'}" type="button" data-watch-video="${esc(v.id)}">${icon('play')} ${isPlaying ? 'Playing' : 'Watch'}</button>`
+              : `<button class="btn btn-sm btn-bkash" type="button" data-locked-video="${esc(course.id)}">${icon('lock')} Pay to unlock</button>`}
+          </td>
+        </tr>`;
+    }).join('');
+
+    body.innerHTML = `
+      <div class="table-wrap">
+        <table class="table stack-sm">
+          <thead><tr><th>#</th><th>Video title</th><th>Status</th><th style="text-align:right">Watch</th></tr></thead>
+          <tbody id="course-playlist-tbody">${rows}</tbody>
+        </table>
+      </div>`;
+  }
+
+  function renderCoursePlayer(user, course, scroll) {
+    const card = $('#course-player-card');
+    const slot = $('#course-player-slot');
+    const meta = $('#course-player-meta');
+    if (!card || !slot || !meta) return;
+
+    if (!state.currentVideoId) {
+      card.hidden = true;
+      return;
+    }
+
+    const v = Store.getVideo(state.currentVideoId);
+    if (!v || v.playlistId !== course.id || !Auth.canAccessVideo(user, v)) {
+      toast('Your access to this video was updated by the admin.', 'warn');
+      clearActivePlayer();
+      card.hidden = true;
+      return;
+    }
+
+    card.hidden = false;
     const key = `${v.id}|${v.fileId}`;
     if (state.renderedKey !== key) {
       state.renderedKey = key;
       UI.mountBlobPlayer(slot, v.fileId, v.title);
     }
-    const pl = Store.getPlaylist(v.playlistId);
-    const done = !!user.progress[v.id];
-    const idx = list.findIndex(x => x.id === v.id);
-    meta.innerHTML = `
-      <p class="kicker">${esc(pl ? pl.title : '')} · Video ${(pl ? pl.videoIds.indexOf(v.id) : 0) + 1}</p>
-      <h2>${esc(v.title)}</h2>
-      ${done ? `<div class="row small muted" style="margin-bottom:.8rem"><span class="badge badge-ok">Completed</span></div>` : ''}
-      <div class="row" style="margin-top:1rem">
-        <button class="btn btn-sm" type="button" data-dash="prev" ${idx <= 0 ? 'disabled' : ''}>${icon('up')} Previous</button>
-        <button class="btn btn-sm ${done ? 'btn-ok' : ''}" type="button" data-dash="complete">${icon('check')} ${done ? 'Completed' : 'Mark complete'}</button>
-        <button class="btn btn-sm btn-primary" type="button" data-dash="next" ${idx >= list.length - 1 ? 'disabled' : ''}>${icon('next')} Next video</button>
-      </div>`;
-  }
 
-  /** Library sidebar: permitted videos are clickable; locked ones show a reason and never mount a blob. */
-  function renderLibrary(user) {
-    const lib = $('#library');
-    const toggle = $('#toggle-locked'); if (toggle) toggle.checked = state.showLocked;
-    const html = Store.listPlaylists().map(p => {
-      const videos = Store.listVideos(p.id);
-      const a = Auth.playlistAccess(user, p);
-      const anyAccess = a.unlocked > 0 || a.state === 'full';
-      if (!anyAccess && !state.showLocked) return '';
-      const open = state.openPlaylists.has(p.id) || (anyAccess && state.openPlaylists.size === 0);
-      const rows = videos.map(v => {
-        if (Auth.canAccessVideo(user, v)) {
-          const active = v.id === state.currentVideoId, done = !!user.progress[v.id];
-          return `<li><button class="lib-v${active ? ' active' : ''}${done ? ' done' : ''}" type="button" data-play="${esc(v.id)}" aria-current="${active}">
-            ${icon(done ? 'check' : 'play')}<span>${esc(v.title)}</span></button></li>`;
-        }
-        if (!state.showLocked) return '';
-        return `<li><div class="lib-v locked" title="${esc(Auth.lockReason(user, v))}">${icon('lock')}<span>${esc(v.title)}</span><small>Locked</small></div></li>`;
-      }).join('');
-      const reason = !anyAccess && videos.length ? Auth.lockReason(user, videos[0]) : '';
-      const sub = a.state === 'full' ? `${a.total} video${a.total === 1 ? '' : 's'} · unlocked` : a.state === 'partial' ? `${a.unlocked}/${a.total} videos unlocked` : a.state === 'awaiting' ? 'Pending payment' : 'Locked';
-      return `
-        <div class="lib-pl${open ? ' open' : ''}${anyAccess ? '' : ' is-locked'}" data-pl="${esc(p.id)}">
-          <button class="lib-pl-head" type="button" data-toggle-pl="${esc(p.id)}" aria-expanded="${open}">
-            <span class="mini-cover">${illus(p.cover)}</span>
-            <span class="grow">${esc(p.title)}<small>${sub}</small></span>
-            ${anyAccess ? '' : icon('lock')}
-            ${icon('down', 'chev')}
-          </button>
-          ${reason ? `<p class="lock-msg">${icon('info')} ${esc(reason)}</p>` : ''}
-          <ol class="lib-videos">${rows || '<li class="faint small" style="padding:.4rem .6rem">No videos uploaded yet.</li>'}</ol>
-        </div>`;
-    }).join('');
-    lib.innerHTML = html || `<div class="empty">${icon('lock')}<p>No unlocked courses yet.</p></div>`;
+    const playable = Auth.accessibleVideos(user, course);
+    const idx = playable.findIndex(x => x.id === v.id);
+    const done = !!user.progress[v.id];
+    meta.innerHTML = `
+      <div class="row-between">
+        <div>
+          <p class="kicker" style="margin-bottom:.2rem">${esc(course.title)} · Video ${course.videoIds.indexOf(v.id) + 1}</p>
+          <h2 style="margin:0">${esc(v.title)}</h2>
+        </div>
+        <button class="btn btn-sm btn-ghost" type="button" data-cplay="close">${icon('x')} Close player</button>
+      </div>
+      <div class="row" style="margin-top:1rem">
+        <button class="btn btn-sm" type="button" data-cplay="prev" ${idx <= 0 ? 'disabled' : ''}>${icon('up')} Previous</button>
+        <button class="btn btn-sm ${done ? 'btn-ok' : ''}" type="button" data-cplay="complete">${icon('check')} ${done ? 'Completed' : 'Mark complete'}</button>
+        <button class="btn btn-sm btn-primary" type="button" data-cplay="next" ${idx < 0 || idx >= playable.length - 1 ? 'disabled' : ''}>${icon('next')} Next video</button>
+      </div>`;
+
+    if (scroll) {
+      card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   }
 
   /* ------------------------------------------------------------------ *
-   * Profile (students and admin)
+   * 3. Profile (students and admin)
    * ------------------------------------------------------------------ */
   function renderProfile(user, opts) {
+    clearActivePlayer();
     const root = $('#view-profile');
-    // Avoid wiping half-typed input on background data refreshes.
     if (opts && opts.soft && root.querySelector('#profile-form') && root.dataset.user === user.id) return;
     root.dataset.user = user.id;
     const isAdmin = user.role === 'admin';
@@ -301,6 +525,7 @@
             <div class="row small muted">Login ID <code>${esc(user.loginId)}</code> ${isAdmin ? '<span class="badge badge-amber no-dot">admin</span>' : statusBadge(status)}</div>
           </div>
         </div>
+        ${isAdmin ? '' : studentTabsHTML('profile')}
         <div class="grid-2">
           <article class="card">
             <h3>${icon('user')} Account details</h3>
@@ -324,7 +549,7 @@
               <div class="form-actions"><button class="btn btn-primary" type="submit">${icon('key')} Update password</button></div>
             </form>
             ${isAdmin ? '' : `<hr><dl class="kv"><dt>Payment</dt><dd>${statusBadge(status)}</dd><dt>TrxID</dt><dd class="mono">${esc(user.payment.trxId || '—')}</dd><dt>Valid until</dt><dd>${fmtDate(user.payment.validUntil)}</dd></dl>
-              <a class="btn btn-sm" href="#/dashboard">${icon('play')} Back to dashboard</a>`}
+              <a class="btn btn-sm" href="#/dashboard">${icon('wallet')} Back to dashboard</a>`}
           </article>
         </div>
       </div>`;
@@ -338,7 +563,7 @@
       const patch = { displayName: d.displayName, phone: d.phone, email: d.email };
       if (isAdmin) patch.name = d.name;
       try {
-        root.dataset.user = ''; // allow the change event to re-render with new values
+        root.dataset.user = '';
         Store.updateUser(user.id, patch);
         toast('Profile saved.', 'success');
       } catch (ex) { toast(ex.message, 'error'); }
@@ -358,8 +583,7 @@
     });
   }
 
-  /** Called from landing "Continue learning" buttons. */
-  function focusPlaylist(id) { state.focusPlaylistId = id; state.currentVideoId = null; state.openPlaylists.add(id); }
+  function focusPlaylist(id) { navigate(`/courses/${id}`); }
 
-  global.Student = { renderDashboard, renderProfile, focusPlaylist, _state: state };
+  global.Student = { renderDashboard, renderCourses, renderProfile, focusPlaylist, _state: state };
 })(window);

@@ -249,7 +249,7 @@
   /* ------------------------------------------------------------------ *
    * Router & app chrome
    * ------------------------------------------------------------------ */
-  const VIEWS = ['landing', 'student', 'profile', 'admin'];
+  const VIEWS = ['landing', 'student', 'courses', 'profile', 'admin'];
   let lastPath = null;
 
   function currentPath() { return location.hash.replace(/^#/, '') || '/'; }
@@ -275,6 +275,10 @@
       if (!user) { if (!soft) openLoginModal({ next: path }); showView('landing'); renderLanding(user); return; }
       if (user.role === 'admin') { navigate('/admin'); return; }
       showView('student'); Student.renderDashboard(user, { soft: soft && !routeChanged });
+    } else if (path === '/courses' || path.startsWith('/courses/')) {
+      if (!user) { if (!soft) openLoginModal({ next: path }); showView('landing'); renderLanding(user); return; }
+      if (user.role === 'admin') { navigate('/admin/playlists'); return; }
+      showView('courses'); Student.renderCourses(user, path, { soft: soft && !routeChanged });
     } else if (path === '/profile') {
       if (!user) { if (!soft) openLoginModal({ next: path }); showView('landing'); renderLanding(user); return; }
       showView('profile'); Student.renderProfile(user, { soft: soft && !routeChanged });
@@ -315,7 +319,8 @@
     } else {
       html = `
         <a class="nav-link${is('/')}" href="#/">${icon('grid')} Home</a>
-        <a class="nav-link${is('/dashboard')}" href="#/dashboard">${icon('play')} Dashboard</a>
+        <a class="nav-link${is('/dashboard')}" href="#/dashboard">${icon('wallet')} Dashboard</a>
+        <a class="nav-link${is('/courses')}" href="#/courses">${icon('film')} Courses</a>
         <a class="nav-link${is('/profile')}" href="#/profile">${icon('user')} Profile</a>
         <button class="nav-link" type="button" data-action="open-bkash">${icon('wallet')} Pay / Renew</button>
         <button class="nav-link" type="button" data-action="logout">${icon('logout')} Logout</button>
@@ -380,7 +385,7 @@
         : acc.state === 'awaiting' ? `<span class="badge badge-warn lock-chip">Awaiting payment</span>`
         : `<span class="badge badge-muted lock-chip">${icon('lock')} Locked</span>`;
       const action = user && user.role === 'student' && (acc.state === 'full' || acc.state === 'partial')
-        ? `<a class="btn btn-primary" href="#/dashboard" data-open-playlist="${esc(p.id)}">${icon('play')} Open course</a>`
+        ? `<a class="btn btn-primary" href="#/courses/${esc(p.id)}">${icon('play')} Open course</a>`
         : user && user.role === 'admin'
           ? `<a class="btn" href="#/admin/playlists">${icon('upload')} Upload videos</a>`
           : `<button class="btn btn-bkash" type="button" data-action="open-bkash" data-playlist="${esc(p.id)}">${icon('wallet')} Enroll via bKash</button>`;
