@@ -148,7 +148,7 @@ main { flex: 1; outline: none; }
 .nav-user { display: inline-flex; align-items: center; gap: .5rem; padding: .3rem .4rem .3rem .3rem; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); color: var(--text); font-size: .9rem; margin-left: .3rem; }
 .avatar { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: linear-gradient(135deg, var(--amber), var(--copper)); color: #1a120b; font-weight: 800; font-size: .8rem; flex: none; }
 .avatar-lg { width: 64px; height: 64px; font-size: 1.4rem; }
-.nav-toggle { display: none; margin-left: auto; }
+.nav-toggle.icon-btn { display: none; margin-left: auto; }
 
 .site-footer { border-top: 1px solid var(--line); padding: 1.5rem 0; margin-top: 3rem; background: rgba(0, 0, 0, .15); }
 .footer-inner { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
@@ -534,7 +534,7 @@ button.lib-v:hover { background: rgba(255, 214, 160, .07); }
   .hero-inner { grid-template-columns: 1fr; }
   .hero-art { max-width: 420px; margin: 0 auto; order: -1; }
   .dash-cards, .grid-2 { grid-template-columns: 1fr; }
-  .nav-toggle { display: inline-grid; }
+  .nav-toggle.icon-btn { display: inline-grid; }
   .main-nav {
     position: absolute; left: 0; right: 0; top: 100%;
     flex-direction: column; align-items: stretch; gap: .2rem; padding: .7rem 1.25rem 1rem;
