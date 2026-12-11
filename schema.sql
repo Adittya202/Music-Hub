@@ -16,8 +16,8 @@ CREATE TABLE IF NOT EXISTS public.site_settings (
   bkash_account_type TEXT NOT NULL DEFAULT 'Personal',
   course_fee         INTEGER NOT NULL DEFAULT 2500,
   payment_note       TEXT NOT NULL DEFAULT 'Use "Send Money" and write your full name in the Reference field.',
-  contact_phone      TEXT NOT NULL DEFAULT '01700-000000',
-  contact_email      TEXT NOT NULL DEFAULT 'hello@gitstrum.club',
+  contact_phone      TEXT NOT NULL DEFAULT '01707246499',
+  contact_email      TEXT NOT NULL DEFAULT 'adittyadey3@gmail.com',
   announcement       JSONB NOT NULL DEFAULT '{"enabled":true,"popup":false,"text":"Enrollment open for gitStrum101 & gitStrum220 — pay with bKash and get your gitStrum club login within 24 hours!","updatedAt":"2026-12-01T00:00:00.000Z"}'::jsonb,
   next_ref           INTEGER NOT NULL DEFAULT 1003,
   updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()

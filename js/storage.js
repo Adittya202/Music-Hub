@@ -38,8 +38,8 @@
     bkashAccountType: 'Personal',
     courseFee: 2500,
     paymentNote: 'Use "Send Money" and write your full name in the Reference field.',
-    contactPhone: '01700-000000',
-    contactEmail: 'hello@gitstrum.club',
+    contactPhone: '01707246499',
+    contactEmail: 'adittyadey3@gmail.com',
     announcement: {
       enabled: true,
       popup: false,
