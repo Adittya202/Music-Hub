@@ -1,0 +1,273 @@
+<!doctype html>
+<!--
+  gitStrum club — Guitar Music School
+  ------------------------------------------------------------
+  Single-page app built with plain HTML, CSS and vanilla JS.
+  Views (shown/hidden by the hash router in js/ui.js):
+    #/            -> public landing page
+    #/dashboard   -> student dashboard (payment, courses, player)
+    #/profile     -> profile + password (student & admin)
+    #/admin/...   -> admin panel (playlists, students, bKash requests, settings, backup)
+  Scripts load in dependency order at the bottom of <body>.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>gitStrum club — Guitar Music School</title>
+  <meta name="description" content="gitStrum club — guitar video lessons. Acoustic foundations, chords &amp; strumming, lead &amp; fingerpicking. Enroll with bKash." />
+  <meta name="theme-color" content="#16110c" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M50 4C80 4 96 18 96 38C96 62 70 88 50 97C30 88 4 62 4 38C4 18 20 4 50 4Z' fill='%23f2a541'/%3E%3Ccircle cx='50' cy='40' r='15' fill='%231a120b'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+  <!-- =========================================================
+       SVG SPRITE: gradients, brand logo, illustrations, UI icons.
+       (Kept off-screen but NOT display:none so gradients render.)
+       ========================================================= -->
+  <svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="g-amber" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#ffd27f" /><stop offset=".55" stop-color="#f2a541" /><stop offset="1" stop-color="#c8743a" />
+      </linearGradient>
+      <linearGradient id="g-wood" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#f6c47a" /><stop offset=".5" stop-color="#d98a3d" /><stop offset="1" stop-color="#8f4a1c" />
+      </linearGradient>
+      <linearGradient id="g-neck" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0" stop-color="#4a2a14" /><stop offset=".5" stop-color="#6e4020" /><stop offset="1" stop-color="#4a2a14" />
+      </linearGradient>
+      <linearGradient id="g-red" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#ff7a59" /><stop offset=".5" stop-color="#c8321f" /><stop offset="1" stop-color="#5e130c" />
+      </linearGradient>
+      <linearGradient id="g-metal" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0" stop-color="#6f747d" /><stop offset=".35" stop-color="#e6e8ec" /><stop offset=".6" stop-color="#b9bdc5" /><stop offset="1" stop-color="#5b6068" />
+      </linearGradient>
+      <linearGradient id="g-metal-dark" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0" stop-color="#2b2e34" /><stop offset=".45" stop-color="#5c616b" /><stop offset="1" stop-color="#24272c" />
+      </linearGradient>
+      <radialGradient id="g-spot" cx=".5" cy="0" r="1">
+        <stop offset="0" stop-color="#ffd58a" stop-opacity=".55" /><stop offset="1" stop-color="#ffd58a" stop-opacity="0" />
+      </radialGradient>
+    </defs>
+
+    <!-- Brand: guitar pick with soundhole + strings -->
+    <symbol id="logo-pick" viewBox="0 0 100 100">
+      <path d="M50 4C80 4 96 18 96 38C96 62 70 88 50 97C30 88 4 62 4 38C4 18 20 4 50 4Z" fill="url(#g-amber)" />
+      <circle cx="50" cy="40" r="19" fill="none" stroke="#1a120b" stroke-width="2.5" />
+      <circle cx="50" cy="40" r="14" fill="#1a120b" />
+      <g stroke="#1a120b" stroke-width="1.6" opacity=".85"><path d="M43 12V80M47.7 12V84M52.3 12V84M57 12V80" /></g>
+    </symbol>
+
+    <!-- Illustration: acoustic guitar -->
+    <symbol id="ill-acoustic" viewBox="0 0 120 320">
+      <path d="M49 6h22l3 46H46z" fill="#3a2414" />
+      <g fill="#e2cfa6"><circle cx="43" cy="16" r="3.5" /><circle cx="43" cy="28" r="3.5" /><circle cx="43" cy="40" r="3.5" /><circle cx="77" cy="16" r="3.5" /><circle cx="77" cy="28" r="3.5" /><circle cx="77" cy="40" r="3.5" /></g>
+      <rect x="53" y="50" width="14" height="122" fill="url(#g-neck)" />
+      <g stroke="#cdb487" stroke-width="1"><path d="M53 64h14M53 77h14M53 89h14M53 100h14M53 111h14M53 121h14M53 131h14M53 140h14" /></g>
+      <path d="M60 140C36 140 24 156 26 176C27 190 36 196 32 208C25 224 18 240 22 262C28 292 50 306 60 306C70 306 92 292 98 262C102 240 95 224 88 208C84 196 93 190 94 176C96 156 84 140 60 140Z" fill="url(#g-wood)" stroke="#5a3418" stroke-width="3" />
+      <path d="M72 216c10 4 16 14 14 26-8-2-15-8-18-16z" fill="#3b1f0d" opacity=".55" />
+      <circle cx="60" cy="205" r="20" fill="none" stroke="#f3d39a" stroke-width="2.5" />
+      <circle cx="60" cy="205" r="16" fill="#1a0f08" />
+      <rect x="43" y="256" width="34" height="9" rx="3" fill="#2a170b" />
+      <g stroke="#fbeed0" stroke-width=".7"><path d="M55 50V260M57 50V260M59 50V260M61 50V260M63 50V260M65 50V260" /></g>
+    </symbol>
+
+    <!-- Illustration: electric guitar -->
+    <symbol id="ill-electric" viewBox="0 0 120 320">
+      <path d="M54 6C62 1 75 5 73 14l-2 40H52l-2-36C48 12 50 8 54 6Z" fill="#1d1d22" />
+      <g fill="#d3d4da"><circle cx="46" cy="14" r="3" /><circle cx="46" cy="24" r="3" /><circle cx="46" cy="34" r="3" /><circle cx="46" cy="44" r="3" /></g>
+      <rect x="53" y="52" width="14" height="142" fill="url(#g-neck)" />
+      <g stroke="#cdb487" stroke-width="1"><path d="M53 66h14M53 80h14M53 93h14M53 105h14M53 117h14M53 128h14M53 138h14M53 148h14M53 157h14M53 166h14" /></g>
+      <path d="M44 170C36 150 22 156 24 176C26 194 34 200 28 214C20 232 16 252 24 272C34 298 70 306 90 290C106 276 104 254 96 240C90 228 98 220 102 206C106 188 98 168 88 176C82 182 80 192 72 192H50C46 186 46 178 44 170Z" fill="url(#g-red)" stroke="#2a0b0b" stroke-width="3" />
+      <path d="M50 192h22c6 8 10 22 8 38-2 20-10 34-24 38-12 2-20-10-16-24 4-14 0-34 10-52Z" fill="#f4efe6" opacity=".95" />
+      <g fill="#222"><rect x="50" y="202" width="20" height="7" rx="3" /><rect x="50" y="224" width="20" height="7" rx="3" /><rect x="50" y="246" width="20" height="7" rx="3" /></g>
+      <rect x="48" y="262" width="24" height="8" rx="2" fill="#c3c4cc" />
+      <g fill="#ece6da"><circle cx="84" cy="250" r="4" /><circle cx="88" cy="264" r="4" /><circle cx="82" cy="277" r="4" /></g>
+      <g stroke="#fbeed0" stroke-width=".7"><path d="M55.5 52V266M57.3 52V266M59.1 52V266M60.9 52V266M62.7 52V266M64.5 52V266" /></g>
+    </symbol>
+
+    <!-- Illustration: studio condenser microphone on stand -->
+    <symbol id="ill-mic" viewBox="0 0 120 320">
+      <path d="M28 80v80c0 18 16 30 32 30s32-12 32-30V80" fill="none" stroke="#70757f" stroke-width="5" />
+      <rect x="36" y="16" width="48" height="122" rx="24" fill="url(#g-metal)" stroke="#555b66" stroke-width="2" />
+      <g stroke="#2d3036" stroke-opacity=".45" stroke-width="1.4"><path d="M40 34h40M38 42h44M37 50h46M37 58h46M37 66h46M37 74h46M37 82h46M37 90h46M38 98h44" /></g>
+      <rect x="36" y="104" width="48" height="6" fill="#c9a24a" />
+      <rect x="40" y="136" width="40" height="70" rx="8" fill="url(#g-metal-dark)" />
+      <circle cx="60" cy="152" r="3.2" fill="#f2a541" />
+      <g fill="#a2a7b0"><circle cx="28" cy="112" r="5" /><circle cx="92" cy="112" r="5" /></g>
+      <rect x="57" y="190" width="6" height="112" fill="#4b4f57" />
+      <ellipse cx="60" cy="306" rx="34" ry="7" fill="#2f3238" />
+    </symbol>
+
+    <!-- UI icons (stroke style, 24x24) -->
+    <g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></symbol>
+      <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 7.5-2" /></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z" fill="currentColor" /></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10" /></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></symbol>
+      <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4" /><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6" /></symbol>
+      <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20c1-3.5 3.5-5.5 6.5-5.5s5.5 2 6.5 5.5M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5c2 .6 3.2 2.5 3.8 5.5" /></symbol>
+      <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 4H5v16h4M14 8l4 4-4 4M18 12H9" /></symbol>
+      <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z" /></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" /></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></symbol>
+      <symbol id="i-up" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6" /></symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" /></symbol>
+      <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16" /></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v12M7 11l5 5 5-5M4 20h16" /></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" /></symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /></symbol>
+      <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="17" cy="16" r="3" /></symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" /></symbol>
+      <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4z" /><path d="M10 21h4" /></symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" /></symbol>
+      <symbol id="i-wallet" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="14" rx="2" /><path d="M3 10h18M16 15h2" /></symbol>
+      <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12" /><circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" /></symbol>
+      <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4" /><path d="M11 12l9-9M17 6l3 3M14 9l2 2" /></symbol>
+      <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4" /></symbol>
+      <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3l2.8 5.8 6.2.9-4.5 4.4 1 6.2L12 17.4l-5.5 2.9 1-6.2L3 9.7l6.2-.9z" /></symbol>
+      <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1" /><rect x="13" y="4" width="7" height="7" rx="1" /><rect x="4" y="13" width="7" height="7" rx="1" /><rect x="13" y="13" width="7" height="7" rx="1" /></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7.5v.5" /></symbol>
+      <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8" /></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3l10 18H2z" /><path d="M12 10v5M12 18v.5" /></symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><path d="M5 5l10 7-10 7zM19 5v14" /></symbol>
+      <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3" /><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" /></symbol>
+    </g>
+  </svg>
+
+  <a class="skip-link" href="#app">Skip to content</a>
+
+  <!-- Announcement banner (text & visibility controlled from Admin → Site settings) -->
+  <div id="announcement" class="announce" hidden></div>
+
+  <!-- ===================== HEADER ===================== -->
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#/" class="brand" aria-label="Home">
+        <svg class="brand-logo" aria-hidden="true"><use href="#logo-pick"></use></svg>
+        <span class="wordmark" data-brand>gitStrum club</span>
+      </a>
+      <button class="nav-toggle icon-btn" type="button" aria-expanded="false" aria-controls="main-nav" aria-label="Toggle menu">
+        <svg class="ico"><use href="#i-menu"></use></svg>
+      </button>
+      <nav id="main-nav" class="main-nav" aria-label="Main"><!-- filled by UI.renderChrome() --></nav>
+    </div>
+  </header>
+
+  <main id="app" tabindex="-1">
+
+    <!-- ===================== LANDING (public) ===================== -->
+    <section id="view-landing" class="view" hidden>
+      <div class="hero">
+        <div class="container hero-inner">
+          <div class="hero-copy">
+            <p class="kicker"><span class="onair-dot"></span> <span data-setting="tagline">Guitar lessons from the studio to your bedroom.</span></p>
+            <h1 data-setting="heroTitle">Learn guitar under warm studio lights.</h1>
+            <p class="lead" data-setting="heroSubtitle">Structured video playlists unlocked for you the moment your bKash payment is verified.</p>
+            <div class="hero-cta" id="hero-cta"><!-- buttons depend on login state --></div>
+            <ul class="hero-points">
+              <li><svg class="ico"><use href="#i-film"></use></svg> HD lessons, stream-friendly</li>
+              <li><svg class="ico"><use href="#i-shield"></use></svg> Personal login per student</li>
+              <li><svg class="ico"><use href="#i-wallet"></use></svg> Pay easily with bKash</li>
+            </ul>
+          </div>
+
+          <!-- Hero art: stage spotlight, condenser mic, acoustic + electric guitars -->
+          <div class="hero-art" aria-hidden="true">
+            <svg viewBox="0 0 520 460" class="hero-svg">
+              <path d="M260 0L60 460h400z" fill="url(#g-spot)" />
+              <ellipse cx="260" cy="440" rx="230" ry="18" fill="#000" opacity=".35" />
+              <g class="wave"><path d="M380 150q20 30 0 60M400 135q32 45 0 90M420 120q44 60 0 120" fill="none" stroke="#f2a541" stroke-width="4" stroke-linecap="round" opacity=".55" /></g>
+              <use href="#ill-electric" x="300" y="110" width="140" height="340" transform="rotate(14 370 280)" />
+              <use href="#ill-mic" x="200" y="70" width="130" height="370" />
+              <use href="#ill-acoustic" x="60" y="100" width="150" height="350" transform="rotate(-12 135 275)" />
+            </svg>
+            <div class="onair-badge"><span class="onair-dot"></span> ON AIR</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Featured playlists -->
+      <section class="section" id="courses">
+        <div class="container">
+          <header class="section-head">
+            <p class="kicker">Featured playlists</p>
+            <h2>Courses recorded in our studio</h2>
+            <p class="muted">Each playlist is a sequence of video lessons. After enrollment, the admin unlocks the playlists (or single lessons) in your plan.</p>
+          </header>
+          <div class="card-grid" id="featured-grid"><!-- filled by UI.renderLanding() --></div>
+        </div>
+      </section>
+
+      <!-- How enrollment works -->
+      <section class="section section-alt" id="how">
+        <div class="container">
+          <header class="section-head">
+            <p class="kicker">Manual bKash enrollment</p>
+            <h2>Four steps to your first lesson</h2>
+          </header>
+          <ol class="steps-grid">
+            <li class="step"><span class="step-n">1</span><h3>Send Money</h3><p>Send the course fee (<strong data-setting="courseFee">৳2,500</strong>) to our bKash number <strong data-setting="bkashNumber">01700-000000</strong>.</p></li>
+            <li class="step"><span class="step-n">2</span><h3>Submit your TrxID</h3><p>Open the bKash pop-up and submit your Transaction ID with your name and phone.</p></li>
+            <li class="step"><span class="step-n">3</span><h3>Get credentials</h3><p>We verify your payment and send you a personal Login ID and password.</p></li>
+            <li class="step"><span class="step-n">4</span><h3>Start strumming</h3><p>Log in — your dashboard shows exactly the playlists unlocked for you.</p></li>
+          </ol>
+          <div class="enroll-banner">
+            <div class="enroll-banner-copy">
+              <span class="bkash-chip">bKash</span>
+              <div>
+                <h3>Ready to enroll?</h3>
+                <p class="muted">Course fee <strong data-setting="courseFee">৳2,500</strong> · Access for <strong data-setting="accessDays">30</strong> days per payment</p>
+              </div>
+            </div>
+            <button class="btn btn-bkash btn-lg" type="button" data-action="open-bkash">Pay with bKash &amp; request login</button>
+          </div>
+        </div>
+      </section>
+    </section>
+
+    <!-- ===================== STUDENT DASHBOARD ===================== -->
+    <section id="view-student" class="view" hidden><!-- rendered by Student.renderDashboard() --></section>
+
+    <!-- ===================== PROFILE (student & admin) ===================== -->
+    <section id="view-profile" class="view" hidden><!-- rendered by Student.renderProfile() --></section>
+
+    <!-- ===================== ADMIN PANEL ===================== -->
+    <section id="view-admin" class="view" hidden><!-- rendered by Admin.render() --></section>
+  </main>
+
+  <!-- ===================== FOOTER ===================== -->
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="brand brand-sm">
+        <svg class="brand-logo" aria-hidden="true"><use href="#logo-pick"></use></svg>
+        <span class="wordmark" data-brand>gitStrum club</span>
+      </div>
+      <p class="muted small">
+        <svg class="ico"><use href="#i-mic"></use></svg> <span data-setting="contactPhone">01700-000000</span>
+        · <span data-setting="contactEmail">hello@gitstrum.club</span>
+        · © <span id="year">2026</span> <span data-setting="schoolName">gitStrum club</span>
+      </p>
+    </div>
+  </footer>
+
+  <!-- Pop-up layers -->
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+  <noscript><p class="noscript">gitStrum club needs JavaScript enabled to run.</p></noscript>
+
+  <!-- App modules (order matters: each depends on the ones above it) -->
+  <script src="js/storage.js"></script>
+  <script src="js/auth.js"></script>
+  <script src="js/ui.js"></script>
+  <script src="js/student.js"></script>
+  <script src="js/admin.js"></script>
+  <script>
+    document.addEventListener('DOMContentLoaded', function () { UI.init(); });
+  </script>
+</body>
+</html>
