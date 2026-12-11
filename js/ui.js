@@ -190,43 +190,27 @@
   }
 
   /* ------------------------------------------------------------------ *
-   * Video embedding (large files: stream by URL, never store the bytes)
+   * Local video player (reads uploaded Blob from IndexedDB via VideoDB)
    * ------------------------------------------------------------------ */
-  /** Classify a lesson URL -> { type, src, label }. Blocks javascript:/data: etc. */
-  function classifyUrl(raw) {
-    const u = String(raw || '').trim();
-    if (!u) return { type: 'none', label: 'No source' };
-    let m;
-    if ((m = u.match(/(?:youtube(?:-nocookie)?\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/)|youtu\.be\/)([\w-]{11})/i))) {
-      return { type: 'youtube', label: 'YouTube', src: `https://www.youtube-nocookie.com/embed/${m[1]}?rel=0&modestbranding=1` };
+  const activeBlobs = new WeakMap();
+  let mountSeq = 0;
+
+  function revokePlayerBlob(container) {
+    if (!container) return;
+    const prev = activeBlobs.get(container);
+    if (prev) {
+      URL.revokeObjectURL(prev);
+      activeBlobs.delete(container);
     }
-    if ((m = u.match(/vimeo\.com\/(?:video\/)?(\d+)/i))) return { type: 'vimeo', label: 'Vimeo', src: `https://player.vimeo.com/video/${m[1]}` };
-    if ((m = u.match(/drive\.google\.com\/(?:file\/d\/|open\?id=)([\w-]+)/i))) return { type: 'drive', label: 'Google Drive', src: `https://drive.google.com/file/d/${m[1]}/preview` };
-    const scheme = (u.match(/^([a-z][a-z0-9+.-]*):/i) || [])[1];
-    if (scheme) {
-      if (/^https?$/i.test(scheme)) return { type: 'file', label: 'Hosted file / CDN', src: u };
-      if (/^blob$/i.test(scheme)) return { type: 'file', label: 'Local preview', src: u };
-      return { type: 'invalid', label: 'Unsupported link' };
-    }
-    return { type: 'file', label: 'Local path', src: u };
   }
 
-  /** HTML for a 16:9 player frame for a lesson URL. */
-  function playerHTML(url, title) {
-    const c = classifyUrl(url);
-    let inner;
-    if (c.type === 'file') {
-      // preload="metadata": the browser fetches only headers/first bytes and then
-      // streams the rest with HTTP range requests — fine for ~1 GB MP4/WebM files.
-      inner = `<video class="player-media" controls preload="metadata" playsinline controlslist="nodownload" src="${esc(c.src)}"></video>`;
-    } else if (c.type === 'youtube' || c.type === 'vimeo' || c.type === 'drive') {
-      inner = `<iframe class="player-media" src="${esc(c.src)}" title="${esc(title || 'Lesson video')}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
-    } else {
-      inner = `<div class="player-empty">${icon('film')}<p>${c.type === 'invalid' ? 'This video link type is not supported.' : 'No video source set for this lesson yet.'}</p></div>`;
+  function playerHTML(src, title) {
+    if (!src) {
+      return `<div class="player-frame"><div class="player-empty">${icon('film')}<p>No video uploaded for this lesson yet.</p></div></div>`;
     }
-    return `<div class="player-frame">${inner}</div>`;
+    return `<div class="player-frame"><video class="player-media" controls preload="metadata" playsinline controlslist="nodownload" src="${esc(src)}" title="${esc(title || 'Lesson video')}"></video></div>`;
   }
-  /** Attach error handling to a freshly inserted player. */
+
   function wirePlayer(root) {
     const v = root.querySelector('video');
     if (!v) return;
@@ -234,8 +218,32 @@
     v.addEventListener('error', () => {
       const frame = v.closest('.player-frame');
       if (!frame) return;
-      frame.innerHTML = `<div class="player-empty">${icon('alert')}<p><strong>Couldn't load this video.</strong><br>Check that the file exists at <code>${esc(v.getAttribute('src'))}</code> and that the host allows streaming (HTTP range requests). MP4 (H.264/AAC) or WebM work in all modern browsers.</p></div>`;
+      frame.innerHTML = `<div class="player-empty">${icon('alert')}<p><strong>Couldn't play this video.</strong><br>Make sure it is a browser-supported format (MP4 H.264/AAC or WebM) and re-upload if needed.</p></div>`;
     });
+  }
+
+  /** Load an uploaded video file from IndexedDB into `container` safely. */
+  async function mountBlobPlayer(container, fileId, title) {
+    if (!container) return;
+    const token = ++mountSeq;
+    container.dataset.mountToken = String(token);
+    revokePlayerBlob(container);
+    container.innerHTML = `<div class="player-frame"><div class="player-empty">${icon('film')}<p>Loading video…</p></div></div>`;
+    try {
+      const blob = await VideoDB.get(fileId);
+      if (container.dataset.mountToken !== String(token) || !container.isConnected) return;
+      if (!blob) {
+        container.innerHTML = `<div class="player-frame"><div class="player-empty">${icon('alert')}<p><strong>Video file not found on this browser.</strong><br>Upload the video again from Admin → Courses &amp; Videos.</p></div></div>`;
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      activeBlobs.set(container, url);
+      container.innerHTML = playerHTML(url, title);
+      wirePlayer(container);
+    } catch (err) {
+      if (container.dataset.mountToken !== String(token)) return;
+      container.innerHTML = `<div class="player-frame"><div class="player-empty">${icon('alert')}<p>Could not load video: ${esc(err.message)}</p></div></div>`;
+    }
   }
 
   /* ------------------------------------------------------------------ *
@@ -372,20 +380,21 @@
         : acc.state === 'awaiting' ? `<span class="badge badge-warn lock-chip">Awaiting payment</span>`
         : `<span class="badge badge-muted lock-chip">${icon('lock')} Locked</span>`;
       const action = user && user.role === 'student' && (acc.state === 'full' || acc.state === 'partial')
-        ? `<a class="btn btn-primary" href="#/dashboard" data-open-playlist="${esc(p.id)}">${icon('play')} Continue learning</a>`
+        ? `<a class="btn btn-primary" href="#/dashboard" data-open-playlist="${esc(p.id)}">${icon('play')} Open course</a>`
         : user && user.role === 'admin'
-          ? `<a class="btn" href="#/admin/playlists">${icon('edit')} Manage playlist</a>`
+          ? `<a class="btn" href="#/admin/playlists">${icon('upload')} Upload videos</a>`
           : `<button class="btn btn-bkash" type="button" data-action="open-bkash" data-playlist="${esc(p.id)}">${icon('wallet')} Enroll via bKash</button>`;
       return `
         <article class="card course-card">
           <div class="course-cover cover-${esc(p.cover)}">${illus(p.cover)}<span class="badge badge-amber no-dot">${esc(p.level)}</span>${lockChip}</div>
           <div class="course-body">
             <h3>${esc(p.title)}</h3>
-            <div class="course-meta"><span>${icon('film')} ${videos.length} lesson${videos.length === 1 ? '' : 's'}</span>${totalDuration(videos) ? `<span>${icon('play')} ${totalDuration(videos)}</span>` : ''}</div>
+            <div class="course-meta"><span>${icon('film')} ${videos.length} video${videos.length === 1 ? '' : 's'}</span></div>
             <p>${esc(p.description)}</p>
             <ul class="lesson-teaser">
-              ${videos.slice(0, 4).map(v => `<li>${icon(user && Auth.canAccessVideo(user, v) ? 'play' : 'lock')} ${esc(v.title)}</li>`).join('')}
-              ${videos.length > 4 ? `<li class="faint">+ ${videos.length - 4} more</li>` : ''}
+              ${videos.length
+                ? videos.slice(0, 4).map(v => `<li>${icon(user && Auth.canAccessVideo(user, v) ? 'play' : 'lock')} ${esc(v.title)}</li>`).join('') + (videos.length > 4 ? `<li class="faint">+ ${videos.length - 4} more</li>` : '')
+                : `<li class="faint">${icon('film')} Videos will appear here once uploaded</li>`}
             </ul>
             ${action}
           </div>
@@ -430,8 +439,8 @@
         <label class="field"><span>bKash TrxID <b class="req">*</b></span><input name="trxId" type="text" placeholder="e.g. 9BX7K2LQ1A" autocapitalize="characters" spellcheck="false" required style="text-transform:uppercase;font-family:var(--mono)"></label>
         <label class="field"><span>Amount paid (৳) <b class="req">*</b></span><input name="amount" type="number" min="1" step="1" required value="${esc(s.courseFee)}"></label>
         <label class="field"><span>Email <small class="faint">(optional)</small></span><input name="email" type="email" autocomplete="email" value="${esc(student ? student.email : '')}"></label>
-        <div class="field full"><span class="field-label">Playlists you want</span>
-          <div class="check-list">${playlists.map(p => `<label class="check-tile"><input type="checkbox" name="requestedPlaylists[]" value="${esc(p.id)}" ${pre.has(p.id) ? 'checked' : ''}> ${esc(p.title)}</label>`).join('') || '<span class="faint">No playlists yet</span>'}</div>
+        <div class="field full"><span class="field-label">Courses you want</span>
+          <div class="check-list">${playlists.map(p => `<label class="check-tile"><input type="checkbox" name="requestedPlaylists[]" value="${esc(p.id)}" ${pre.has(p.id) ? 'checked' : ''}> ${esc(p.title)}</label>`).join('')}</div>
         </div>
         <label class="field full"><span>Message <small class="faint">(optional)</small></span><textarea name="message" rows="2" maxlength="500" placeholder="Preferred batch, questions…"></textarea></label>
         <label class="check full"><input type="checkbox" name="confirm" required> <span>I have sent the money and the TrxID above is correct.</span></label>
@@ -452,7 +461,7 @@
           err.hidden = true;
           try {
             if (!data.confirm) throw new Error('Please confirm that you have sent the money.');
-            if (!data.requestedPlaylists.length && playlists.length) throw new Error('Choose at least one playlist you want to join.');
+            if (!data.requestedPlaylists.length && playlists.length) throw new Error('Choose at least one course (gitStrum101 or gitStrum220).');
             const req = Store.createRequest(Object.assign(data, { userId: student ? student.id : '' }));
             api.setBody(`
               <div class="success-panel">
@@ -573,7 +582,7 @@
     $, $$, esc, icon, illus, fmtDate, fmtDateTime, money, initials, fmtBytes, parseDuration, totalDuration,
     statusBadge, STATUS, readForm, copyText, downloadFile, brandMarkup,
     toast, openModal, closeAllModals, confirm: confirmDialog,
-    classifyUrl, playerHTML, wirePlayer,
+    playerHTML, wirePlayer, mountBlobPlayer, revokePlayerBlob,
     navigate, render, currentPath,
     openBkashModal, openLoginModal, logout, init
   };

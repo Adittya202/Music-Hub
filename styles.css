@@ -325,6 +325,8 @@ legend { padding: 0 .4rem; color: var(--amber); font-weight: 700; font-size: .85
 @keyframes blink { 50% { opacity: .35; } }
 
 .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 1.25rem; }
+.card-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 860px; }
+@media (max-width: 720px) { .card-grid-2 { grid-template-columns: 1fr; } }
 .course-card { display: flex; flex-direction: column; padding: 0; overflow: hidden; transition: transform .2s, border-color .2s; }
 .course-card:hover { transform: translateY(-4px); border-color: rgba(242, 165, 65, .4); }
 .course-cover { position: relative; height: 170px; display: grid; place-items: center; overflow: hidden;

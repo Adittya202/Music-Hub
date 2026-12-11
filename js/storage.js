@@ -1,39 +1,95 @@
 /* ==========================================================================
    gitStrum club — js/storage.js
    --------------------------------------------------------------------------
-   DATA LAYER. The whole app state is ONE JSON document kept in localStorage
-   under DB_KEY. Shape:
-
-     {
-       version, settings,
-       users:           [{ id, role:'admin'|'student', loginId, passwordHash, salt,
-                           name, displayName, phone, email,
-                           payment:{ status:'pending'|'paid'|'expired', trxId, amount,
-                                     lastPaymentDate, validUntil },
-                           permissions:{ playlists:[playlistId], videos:[videoId] },
-                           progress:{ [videoId]: true }, createdAt, lastLoginAt }],
-       playlists:       [{ id, title, description, level, cover, featured, videoIds:[...] }],
-       videos:          [{ id, playlistId, title, description, duration, notes, url }],
-       paymentRequests: [{ id, ref, name, phone, email, senderNumber, trxId, amount,
-                           requestedPlaylists:[], message, userId, status:'new'|'approved'|'rejected',
-                           adminNote, createdAt, resolvedAt }]
-     }
-
-   IMPORTANT — videos are stored as URLs/paths only (./videos/x.mp4, CDN links,
-   YouTube/Vimeo/Drive links). Raw video files are NEVER put in localStorage
-   (browsers cap it at ~5 MB; lesson files can be ~1 GB).
-
-   Other modules must only change data through the Store.* methods so every
-   change is persisted and broadcast (Store.on) to re-render views.
+   DATA LAYER:
+     1. Metadata (users, the 2 courses gitStrum101 & gitStrum220, lesson list,
+        permissions, bKash payment requests, site settings) is stored in
+        localStorage under DB_KEY.
+     2. Uploaded video files (Blob/File from the admin's computer) are stored
+        in browser IndexedDB (VideoDB) so large videos (~1 GB) work smoothly
+        without hitting the ~5 MB localStorage limit.
    ========================================================================== */
 (function (global) {
   'use strict';
 
-  const DB_KEY = 'gitstrum_club_db_v1';
-  const SCHEMA_VERSION = 1;
+  const DB_KEY = 'gitstrum_club_db_v2';
+  const SCHEMA_VERSION = 2;
+  const IDB_NAME = 'gitstrum_club_videos_v1';
+  const IDB_STORE = 'videos';
+
   const listeners = new Set();
   let db = null;
   let storageOK = true;
+
+  /* ------------------------------------------------------------------ *
+   * IndexedDB wrapper for locally uploaded video files (supports large files)
+   * ------------------------------------------------------------------ */
+  let idbPromise = null;
+  function openVideoDB() {
+    if (idbPromise) return idbPromise;
+    idbPromise = new Promise((resolve, reject) => {
+      if (!global.indexedDB) {
+        reject(new Error('Your browser does not support IndexedDB for local video uploads.'));
+        return;
+      }
+      const req = global.indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const idb = req.result;
+        if (!idb.objectStoreNames.contains(IDB_STORE)) {
+          idb.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('Could not open local video storage.'));
+    });
+    return idbPromise;
+  }
+
+  const VideoDB = {
+    async put(id, file) {
+      const idb = await openVideoDB();
+      return new Promise((resolve, reject) => {
+        const tx = idb.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(file, id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('Could not save video file.'));
+        tx.onabort = () => reject(tx.error || new Error('Video upload aborted (insufficient disk space).'));
+      });
+    },
+    async get(id) {
+      if (!id) return null;
+      const idb = await openVideoDB();
+      return new Promise((resolve, reject) => {
+        const tx = idb.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).get(id);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error || new Error('Could not read video file.'));
+      });
+    },
+    async remove(id) {
+      if (!id) return;
+      try {
+        const idb = await openVideoDB();
+        await new Promise((resolve, reject) => {
+          const tx = idb.transaction(IDB_STORE, 'readwrite');
+          tx.objectStore(IDB_STORE).delete(id);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+      } catch (e) { console.warn('VideoDB.remove skipped:', e); }
+    },
+    async clear() {
+      try {
+        const idb = await openVideoDB();
+        await new Promise((resolve, reject) => {
+          const tx = idb.transaction(IDB_STORE, 'readwrite');
+          tx.objectStore(IDB_STORE).clear();
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+      } catch (e) { console.warn('VideoDB.clear skipped:', e); }
+    }
+  };
 
   /* ------------------------------------------------------------------ *
    * Small utilities
@@ -50,7 +106,6 @@
   const arr = v => (Array.isArray(v) ? v : []);
   const nowISO = () => new Date().toISOString();
 
-  /** Local calendar date as YYYY-MM-DD (not UTC, so Dhaka evenings are correct). */
   function todayISO(offsetDays) {
     const d = new Date();
     if (offsetDays) d.setDate(d.getDate() + offsetDays);
@@ -62,18 +117,17 @@
     return new Date(base.getTime() - base.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   }
 
-  /** Random human-friendly password (no look-alike characters). */
   function generatePassword(len) {
     const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     const n = len || 10;
-    const bytes = (global.crypto && global.crypto.getRandomValues) ? global.crypto.getRandomValues(new Uint8Array(n)) : Array.from({ length: n }, () => Math.floor(Math.random() * 256));
+    const bytes = (global.crypto && global.crypto.getRandomValues)
+      ? global.crypto.getRandomValues(new Uint8Array(n))
+      : Array.from({ length: n }, () => Math.floor(Math.random() * 256));
     return Array.from(bytes, b => chars[b % chars.length]).join('');
   }
 
   /* ------------------------------------------------------------------ *
    * SHA-256 (synchronous, dependency-free) for salted password hashes.
-   * NOTE: hashing in the browser keeps plain-text passwords out of the
-   * stored JSON / backups; it is not a substitute for a real server.
    * ------------------------------------------------------------------ */
   const SHA_K = [], SHA_H = [];
   (function initSha() {
@@ -120,13 +174,13 @@
   function hashPassword(password, salt) { return sha256(`gitstrum:${salt}:${password}`); }
 
   /* ------------------------------------------------------------------ *
-   * Defaults & seed dataset
+   * Defaults & fixed 2-course seed dataset (gitStrum101 & gitStrum220)
    * ------------------------------------------------------------------ */
   const DEFAULT_SETTINGS = {
     schoolName: 'gitStrum club',
     tagline: 'Guitar lessons from the studio to your bedroom',
     heroTitle: 'Learn guitar under warm studio lights.',
-    heroSubtitle: 'Step-by-step video playlists — Acoustic Foundations, Chords & Strumming, Lead & Fingerpicking — unlocked for you as soon as your bKash payment is verified.',
+    heroSubtitle: 'Two focused guitar courses — gitStrum101 and gitStrum220 — unlocked for you as soon as your bKash payment is verified.',
     bkashNumber: '01700-000000',
     bkashAccountType: 'Personal',
     courseFee: 2500,
@@ -137,14 +191,33 @@
     announcement: {
       enabled: true,
       popup: false,
-      text: 'New evening batch starts soon — pay with bKash and get your gitStrum club login within 24 hours!',
+      text: 'Enrollment open for gitStrum101 & gitStrum220 — pay with bKash and get your gitStrum club login within 24 hours!',
       updatedAt: '2026-12-01T00:00:00.000Z'
     }
   };
 
-  // Public sample MP4s (stand-ins for your real lesson files). Replace with
-  // ./videos/... paths or your CDN / object-storage URLs from the admin panel.
-  const SAMPLE = 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/';
+  function defaultCourses() {
+    return [
+      {
+        id: 'pl_101',
+        title: 'gitStrum101',
+        level: 'Beginner',
+        cover: 'acoustic',
+        featured: true,
+        description: 'Foundations of guitar: posture, tuning, open chords, clean fretting and strumming basics.',
+        videoIds: []
+      },
+      {
+        id: 'pl_220',
+        title: 'gitStrum220',
+        level: 'Intermediate',
+        cover: 'electric',
+        featured: true,
+        description: 'Level up your playing: barre chords, smooth transitions, lead scales and fingerpicking.',
+        videoIds: []
+      }
+    ];
+  }
 
   function makeUser(o) {
     const salt = makeSalt();
@@ -167,96 +240,98 @@
   }
 
   function buildSeed() {
-    const playlists = [
-      { id: 'pl_acoustic', title: 'Acoustic Foundations', level: 'Beginner', cover: 'acoustic', featured: true,
-        description: 'Posture, tuning, your first open chords and clean fretting — the base every guitarist needs.' },
-      { id: 'pl_chords', title: 'Chords & Strumming', level: 'Beginner – Intermediate', cover: 'mic', featured: true,
-        description: 'Lock in rhythm: strumming patterns, smooth chord changes and barre chords used in real songs.' },
-      { id: 'pl_lead', title: 'Lead & Fingerpicking', level: 'Intermediate', cover: 'electric', featured: true,
-        description: 'Pentatonic soloing, bends and vibrato, plus Travis picking and fingerstyle arrangements.' }
-    ];
-    const v = (id, playlistId, title, duration, file, description, notes) => ({ id, playlistId, title, duration, url: SAMPLE + file, description, notes: notes || '' });
-    const videos = [
-      v('v_ac_1', 'pl_acoustic', 'Meet your guitar: parts & posture', '08:45', 'ForBiggerBlazes.mp4', 'Names of every part of the guitar, how to sit, and how to hold the pick.', 'Practise sitting posture for 5 minutes before every session.'),
-      v('v_ac_2', 'pl_acoustic', 'Tuning by ear & with a tuner', '10:20', 'ForBiggerEscapes.mp4', 'Standard tuning E A D G B E using a clip-on tuner, an app, and the 5th-fret method.'),
-      v('v_ac_3', 'pl_acoustic', 'Your first three open chords', '14:05', 'ForBiggerFun.mp4', 'Em, G and D — finger placement, checking each string rings clearly.', 'Goal: switch Em → G in under 2 seconds.'),
-      v('v_ac_4', 'pl_acoustic', 'Clean fretting & finger independence', '12:30', 'ForBiggerJoyrides.mp4', 'The 1-2-3-4 spider exercise and how to avoid buzzing notes.'),
-      v('v_ch_1', 'pl_chords', 'Down-up strumming in 4/4', '11:10', 'ForBiggerMeltdowns.mp4', 'Keep your hand moving like a pendulum; accent beats 2 and 4.', 'Use a metronome at 70 BPM.'),
-      v('v_ch_2', 'pl_chords', 'Smooth changes: G – C – D – Em', '13:40', 'SubaruOutbackOnStreetAndDirt.mp4', 'Anchor fingers and pivot shapes to change chords without stopping the strum.'),
-      v('v_ch_3', 'pl_chords', 'Barre chords without the pain', '16:25', 'VolkswagenGTIReview.mp4', 'F and Bm shapes, thumb position and building strength gradually.'),
-      v('v_ch_4', 'pl_chords', 'Rhythm patterns: pop, folk & reggae', '15:00', 'WeAreGoingOnBullrun.mp4', 'Three go-to patterns and how to mute strings for percussive feel.'),
-      v('v_ld_1', 'pl_lead', 'Pentatonic box 1 & alternate picking', '17:30', 'WhatCarCanYouGetForAGrand.mp4', 'The A minor pentatonic shape, picking direction and first licks.'),
-      v('v_ld_2', 'pl_lead', 'Bends, slides & vibrato', '14:50', 'ElephantsDream.mp4', 'Pitch-accurate half and full bends, expressive vibrato and slides.'),
-      v('v_ld_3', 'pl_lead', 'Travis picking basics', '12:15', 'TearsOfSteel.mp4', 'Alternating bass with the thumb while fingers pick melody notes.'),
-      v('v_ld_4', 'pl_lead', 'Fingerstyle piece: "Studio Lights"', '19:05', 'Sintel.mp4', 'A complete fingerstyle arrangement combining everything in this playlist.', 'Learn in 4-bar sections, then join them.')
-    ];
-    playlists.forEach(p => { p.videoIds = videos.filter(x => x.playlistId === p.id).map(x => x.id); });
+    const playlists = defaultCourses();
+    const videos = [];
 
     const users = [
-      makeUser({ id: 'u_admin', role: 'admin', loginId: 'admin', password: 'admin123', name: 'gitStrum Admin', displayName: 'Admin',
-        payment: { status: 'paid' } }),
-      makeUser({ id: 'u_rahim', loginId: 'rahim', password: 'student123', name: 'Rahim Ahmed', displayName: 'Rahim', phone: '01712-345678',
+      makeUser({
+        id: 'u_admin', role: 'admin', loginId: 'admin', password: 'admin123', name: 'gitStrum Admin', displayName: 'Admin',
+        payment: { status: 'paid' }
+      }),
+      makeUser({
+        id: 'u_rahim', loginId: 'rahim', password: 'student123', name: 'Rahim Ahmed', displayName: 'Rahim', phone: '01712-345678',
         payment: { status: 'paid', trxId: '9BX7K2LQ1A', amount: 2500, lastPaymentDate: todayISO(-5), validUntil: todayISO(25) },
-        permissions: { playlists: ['pl_acoustic'], videos: ['v_ch_1'] }, progress: { v_ac_1: true } }),
-      makeUser({ id: 'u_nadia', loginId: 'nadia', password: 'student123', name: 'Nadia Islam', displayName: 'Nadia', phone: '01922-334455',
+        permissions: { playlists: ['pl_101'], videos: [] }
+      }),
+      makeUser({
+        id: 'u_nadia', loginId: 'nadia', password: 'student123', name: 'Nadia Islam', displayName: 'Nadia', phone: '01922-334455',
         payment: { status: 'pending', trxId: '8CK3M9PZ7D', amount: 2500, lastPaymentDate: todayISO(-1) },
-        permissions: { playlists: ['pl_chords'], videos: [] } }),
-      makeUser({ id: 'u_tanvir', loginId: 'tanvir', password: 'student123', name: 'Tanvir Hasan', displayName: 'Tanvir', phone: '01555-667788',
+        permissions: { playlists: ['pl_220'], videos: [] }
+      }),
+      makeUser({
+        id: 'u_tanvir', loginId: 'tanvir', password: 'student123', name: 'Tanvir Hasan', displayName: 'Tanvir', phone: '01555-667788',
         payment: { status: 'paid', trxId: '7DM2Q8RT4B', amount: 2500, lastPaymentDate: todayISO(-40), validUntil: todayISO(-10) },
-        permissions: { playlists: ['pl_lead'], videos: [] } })
+        permissions: { playlists: ['pl_220'], videos: [] }
+      })
     ];
 
     const paymentRequests = [
-      { id: 'req_seed1', ref: 'GS-1001', name: 'Sadia Rahman', phone: '01811-223344', email: 'sadia@example.com', senderNumber: '01811-223344',
-        trxId: 'AB12CD34EF', amount: 2500, requestedPlaylists: ['pl_acoustic', 'pl_chords'], message: 'Please add me to the evening batch.',
-        userId: '', status: 'new', adminNote: '', createdAt: new Date(Date.now() - 3 * 3600e3).toISOString(), resolvedAt: '' },
-      { id: 'req_seed2', ref: 'GS-1002', name: 'Nadia Islam', phone: '01922-334455', email: '', senderNumber: '01922-334455',
-        trxId: '8CK3M9PZ7D', amount: 2500, requestedPlaylists: ['pl_chords'], message: 'Paid for Chords & Strumming.',
-        userId: 'u_nadia', status: 'new', adminNote: '', createdAt: new Date(Date.now() - 26 * 3600e3).toISOString(), resolvedAt: '' }
+      {
+        id: 'req_seed1', ref: 'GS-1001', name: 'Sadia Rahman', phone: '01811-223344', email: 'sadia@example.com', senderNumber: '01811-223344',
+        trxId: 'AB12CD34EF', amount: 2500, requestedPlaylists: ['pl_101'], message: 'Enrolling for gitStrum101.',
+        userId: '', status: 'new', adminNote: '', createdAt: new Date(Date.now() - 3 * 3600e3).toISOString(), resolvedAt: ''
+      },
+      {
+        id: 'req_seed2', ref: 'GS-1002', name: 'Nadia Islam', phone: '01922-334455', email: '', senderNumber: '01922-334455',
+        trxId: '8CK3M9PZ7D', amount: 2500, requestedPlaylists: ['pl_220'], message: 'Paid for gitStrum220.',
+        userId: 'u_nadia', status: 'new', adminNote: '', createdAt: new Date(Date.now() - 26 * 3600e3).toISOString(), resolvedAt: ''
+      }
     ];
 
     return { version: SCHEMA_VERSION, settings: JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), users, playlists, videos, paymentRequests, nextRef: 1003 };
   }
 
   /* ------------------------------------------------------------------ *
-   * Normalisation: repairs/upgrades any loaded or imported document so the
-   * rest of the app can trust its shape.
+   * Normalisation: enforces the 2 fixed courses (gitStrum101, gitStrum220)
    * ------------------------------------------------------------------ */
   function normalize(data) {
     if (!data || typeof data !== 'object') throw new Error('Backup file is not a valid gitStrum club JSON document.');
     const settingsIn = data.settings || {};
+    const baseCourses = defaultCourses();
+    const inPlaylists = arr(data.playlists);
+
+    // Ensure only gitStrum101 (pl_101) and gitStrum220 (pl_220) exist
+    const playlists = baseCourses.map(def => {
+      const existing = inPlaylists.find(p => p && p.id === def.id);
+      return existing ? Object.assign({}, def, existing, { id: def.id, title: def.title, featured: true }) : def;
+    });
+
     const out = {
       version: SCHEMA_VERSION,
       settings: Object.assign({}, DEFAULT_SETTINGS, settingsIn),
       users: arr(data.users).filter(u => u && u.id && u.loginId),
-      playlists: arr(data.playlists).filter(p => p && p.id),
-      videos: arr(data.videos).filter(v => v && v.id),
+      playlists,
+      videos: arr(data.videos).filter(v => v && v.id && (v.playlistId === 'pl_101' || v.playlistId === 'pl_220')),
       paymentRequests: arr(data.paymentRequests).filter(r => r && r.id),
       nextRef: Number(data.nextRef) || 1001
     };
     out.settings.announcement = Object.assign({}, DEFAULT_SETTINGS.announcement, settingsIn.announcement || {});
+
+    const plIds = new Set(out.playlists.map(p => p.id));
+    const vidIds = new Set(out.videos.map(v => v.id));
+
+    out.playlists.forEach(p => {
+      const own = out.videos.filter(v => v.playlistId === p.id).map(v => v.id);
+      p.videoIds = arr(p.videoIds).filter(id => own.includes(id));
+      own.forEach(id => { if (!p.videoIds.includes(id)) p.videoIds.push(id); });
+    });
+
     out.users.forEach(u => {
       u.role = u.role === 'admin' ? 'admin' : 'student';
       u.name = u.name || u.loginId;
       u.displayName = u.displayName || u.name;
       u.phone = u.phone || ''; u.email = u.email || '';
       u.payment = Object.assign({ status: 'pending', trxId: '', amount: 0, lastPaymentDate: '', validUntil: '' }, u.payment || {});
-      u.permissions = { playlists: arr(u.permissions && u.permissions.playlists), videos: arr(u.permissions && u.permissions.videos) };
+      u.permissions = {
+        playlists: arr(u.permissions && u.permissions.playlists).filter(id => plIds.has(id)),
+        videos: arr(u.permissions && u.permissions.videos).filter(id => vidIds.has(id))
+      };
       u.progress = (u.progress && typeof u.progress === 'object') ? u.progress : {};
     });
-    const plIds = new Set(out.playlists.map(p => p.id));
-    out.videos = out.videos.filter(v => plIds.has(v.playlistId));
-    out.playlists.forEach(p => {
-      p.title = p.title || 'Untitled playlist';
-      p.cover = ['acoustic', 'electric', 'mic'].includes(p.cover) ? p.cover : 'acoustic';
-      p.featured = !!p.featured;
-      const own = out.videos.filter(v => v.playlistId === p.id).map(v => v.id);
-      p.videoIds = arr(p.videoIds).filter(id => own.includes(id));
-      own.forEach(id => { if (!p.videoIds.includes(id)) p.videoIds.push(id); });
-    });
+
     out.paymentRequests.forEach(r => {
       r.status = ['new', 'approved', 'rejected'].includes(r.status) ? r.status : 'new';
-      r.requestedPlaylists = arr(r.requestedPlaylists);
+      r.requestedPlaylists = arr(r.requestedPlaylists).filter(id => plIds.has(id));
     });
     return out;
   }
@@ -292,8 +367,6 @@
     return db;
   }
 
-  // Keep multiple tabs in sync (e.g. admin tab + student tab): when another tab
-  // writes, reload and notify views so permission changes appear immediately.
   global.addEventListener('storage', e => {
     if (e.key !== DB_KEY) return;
     try { db = e.newValue ? normalize(JSON.parse(e.newValue)) : buildSeed(); } catch (err) { return; }
@@ -311,8 +384,8 @@
 
   function need(cond, message) { if (!cond) throw new Error(message); }
   function findUser(id) { const u = db.users.find(x => x.id === id); need(u, 'Student account not found.'); return u; }
-  function findPlaylist(id) { const p = db.playlists.find(x => x.id === id); need(p, 'Playlist not found.'); return p; }
-  function findVideo(id) { const v = db.videos.find(x => x.id === id); need(v, 'Lesson not found.'); return v; }
+  function findPlaylist(id) { const p = db.playlists.find(x => x.id === id); need(p, 'Course not found.'); return p; }
+  function findVideo(id) { const v = db.videos.find(x => x.id === id); need(v, 'Video not found.'); return v; }
 
   /* ------------------------------------------------------------------ *
    * Public API
@@ -323,7 +396,6 @@
     uid, todayISO, addDays, generatePassword, sha256,
     cleanPhone, isValidBDPhone, cleanTrx, isValidTrx,
 
-    /** Subscribe to 'change' / 'error' events. Returns an unsubscribe fn. */
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     isPersistent() { return storageOK; },
     byteSize() { try { return new Blob([localStorage.getItem(DB_KEY) || '']).size; } catch (e) { return 0; } },
@@ -344,76 +416,78 @@
       commit('settings');
     },
 
-    /* ---------- Playlists ---------- */
+    /* ---------- Courses (2 fixed: gitStrum101, gitStrum220) ---------- */
     listPlaylists() { return db.playlists; },
     getPlaylist(id) { return db.playlists.find(p => p.id === id) || null; },
-    createPlaylist(data) {
-      need(String(data.title || '').trim(), 'Playlist title is required.');
-      const p = { id: uid('pl'), title: data.title.trim(), description: (data.description || '').trim(), level: data.level || 'Beginner',
-        cover: data.cover || 'acoustic', featured: !!data.featured, videoIds: [] };
-      db.playlists.push(p); commit('playlist');
-      return p;
-    },
-    updatePlaylist(id, patch) {
-      const p = findPlaylist(id);
-      if ('title' in patch) need(String(patch.title || '').trim(), 'Playlist title is required.');
-      ['title', 'description', 'level', 'cover'].forEach(k => { if (k in patch) p[k] = String(patch[k] || '').trim(); });
-      if ('featured' in patch) p.featured = !!patch.featured;
-      commit('playlist'); return p;
-    },
-    deletePlaylist(id) {
-      const p = findPlaylist(id);
-      const vids = new Set(p.videoIds);
-      db.videos = db.videos.filter(v => v.playlistId !== id);
-      db.playlists = db.playlists.filter(x => x.id !== id);
-      db.users.forEach(u => {
-        u.permissions.playlists = u.permissions.playlists.filter(x => x !== id);
-        u.permissions.videos = u.permissions.videos.filter(x => !vids.has(x));
-      });
-      commit('playlist');
-    },
-    movePlaylist(id, dir) {
-      const i = db.playlists.findIndex(p => p.id === id), j = i + dir;
-      if (i < 0 || j < 0 || j >= db.playlists.length) return;
-      [db.playlists[i], db.playlists[j]] = [db.playlists[j], db.playlists[i]];
-      commit('playlist');
-    },
 
-    /* ---------- Videos (lessons) ---------- */
+    /* ---------- Videos (local upload only: title + IndexedDB file) ---------- */
     listVideos(playlistId) {
       if (!playlistId) return db.videos;
       const p = this.getPlaylist(playlistId);
       return p ? p.videoIds.map(id => db.videos.find(v => v.id === id)).filter(Boolean) : [];
     },
     getVideo(id) { return db.videos.find(v => v.id === id) || null; },
-    createVideo(data) {
+
+    /** Upload a local video file to IndexedDB and save the lesson record. */
+    async createVideo(data) {
       const p = findPlaylist(data.playlistId);
-      need(String(data.title || '').trim(), 'Lesson title is required.');
-      need(String(data.url || '').trim(), 'A video URL or path is required.');
-      const v = { id: uid('v'), playlistId: p.id, title: data.title.trim(), description: (data.description || '').trim(),
-        duration: (data.duration || '').trim(), notes: (data.notes || '').trim(), url: data.url.trim() };
-      db.videos.push(v); p.videoIds.push(v.id); commit('video');
+      const title = String(data.title || '').trim();
+      need(title, 'Video title is required.');
+      need(data.file, 'Please choose a video file from your computer.');
+      const fileId = uid('vf');
+      await VideoDB.put(fileId, data.file);
+      const v = {
+        id: uid('v'),
+        playlistId: p.id,
+        title,
+        fileId,
+        fileName: data.file.name || 'video.mp4',
+        fileSize: data.file.size || 0,
+        fileType: data.file.type || 'video/mp4',
+        uploadedAt: nowISO()
+      };
+      db.videos.push(v);
+      p.videoIds.push(v.id);
+      commit('video');
       return v;
     },
-    updateVideo(id, patch) {
+
+    /** Update title, course, or replace the uploaded video file. */
+    async updateVideo(id, patch) {
       const v = findVideo(id);
-      if ('title' in patch) need(String(patch.title || '').trim(), 'Lesson title is required.');
-      if ('url' in patch) need(String(patch.url || '').trim(), 'A video URL or path is required.');
+      if ('title' in patch) {
+        const title = String(patch.title || '').trim();
+        need(title, 'Video title is required.');
+        v.title = title;
+      }
       if (patch.playlistId && patch.playlistId !== v.playlistId) {
         const from = findPlaylist(v.playlistId), to = findPlaylist(patch.playlistId);
         from.videoIds = from.videoIds.filter(x => x !== id);
         to.videoIds.push(id);
         v.playlistId = to.id;
       }
-      ['title', 'description', 'duration', 'notes', 'url'].forEach(k => { if (k in patch) v[k] = String(patch[k] || '').trim(); });
-      commit('video'); return v;
+      if (patch.file) {
+        const oldFileId = v.fileId;
+        const newFileId = uid('vf');
+        await VideoDB.put(newFileId, patch.file);
+        v.fileId = newFileId;
+        v.fileName = patch.file.name || 'video.mp4';
+        v.fileSize = patch.file.size || 0;
+        v.fileType = patch.file.type || 'video/mp4';
+        v.uploadedAt = nowISO();
+        if (oldFileId) VideoDB.remove(oldFileId);
+      }
+      commit('video');
+      return v;
     },
+
     deleteVideo(id) {
       const v = findVideo(id);
       const p = this.getPlaylist(v.playlistId);
       if (p) p.videoIds = p.videoIds.filter(x => x !== id);
       db.videos = db.videos.filter(x => x.id !== id);
       db.users.forEach(u => { u.permissions.videos = u.permissions.videos.filter(x => x !== id); delete u.progress[id]; });
+      if (v.fileId) VideoDB.remove(v.fileId);
       commit('video');
     },
     moveVideo(id, dir) {
@@ -435,7 +509,6 @@
       const u = this.findUserByLoginId(loginId);
       return !!u && u.id !== exceptId;
     },
-    /** Suggest a free Login ID from a person's name, e.g. "Sadia Rahman" -> "sadia", "sadia2"... */
     suggestLoginId(name) {
       const base = (String(name || 'student').trim().split(/\s+/)[0] || 'student').toLowerCase().replace(/[^a-z0-9]/g, '') || 'student';
       let id = base.length >= 3 ? base : base + 'gs', n = 1;
@@ -495,7 +568,7 @@
       return !!u.progress[videoId];
     },
 
-    /* ---------- Permissions (take effect immediately via change event) ---------- */
+    /* ---------- Permissions ---------- */
     setPlaylistAccess(userId, playlistId, on) {
       const u = findUser(userId); findPlaylist(playlistId);
       const list = u.permissions.playlists.filter(x => x !== playlistId);
@@ -520,7 +593,6 @@
     /* ---------- bKash payment requests ---------- */
     listRequests(status) { const all = db.paymentRequests.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)); return status && status !== 'all' ? all.filter(r => r.status === status) : all; },
     getRequest(id) { return db.paymentRequests.find(r => r.id === id) || null; },
-    /** Returns where else a TrxID has been used (other requests / user payments). */
     trxUsage(trxId, exceptRequestId) {
       const t = cleanTrx(trxId);
       if (!t) return [];
@@ -557,13 +629,6 @@
     },
     deleteRequest(id) { db.paymentRequests = db.paymentRequests.filter(r => r.id !== id); commit('request'); },
 
-    /**
-     * Approve a bKash request in one atomic step:
-     *  - mode 'new': create a student account with the given Login ID/password
-     *  - mode 'existing': update the linked student
-     * Then mark payment Paid (TrxID, amount, date, valid-until) and grant playlists.
-     * Returns { user, password } (password only for new accounts / resets).
-     */
     approveRequest(reqId, opts) {
       const r = this.getRequest(reqId); need(r, 'Request not found.');
       const payment = { status: 'paid', trxId: r.trxId, amount: r.amount, lastPaymentDate: todayISO(), validUntil: opts.validUntil || addDays(todayISO(), db.settings.accessDays) };
@@ -596,9 +661,14 @@
       db = next; commit('import');
       return { users: db.users.length, playlists: db.playlists.length, videos: db.videos.length, requests: db.paymentRequests.length };
     },
-    resetToSeed() { db = buildSeed(); commit('reset'); }
+    resetToSeed() {
+      VideoDB.clear();
+      db = buildSeed();
+      commit('reset');
+    }
   };
 
+  global.VideoDB = VideoDB;
   global.Store = Store;
   load();
 })(window);

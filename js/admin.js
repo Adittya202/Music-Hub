@@ -1,10 +1,11 @@
 /* ==========================================================================
    gitStrum club — js/admin.js
    --------------------------------------------------------------------------
-   ADMIN PANEL (6 tabs):
-     - overview  : key metrics, pending bKash requests, large-video hosting guide
-     - playlists : create/edit/delete/reorder playlists & lessons + local preview
-     - students  : create/edit/delete students + per-playlist/video permissions
+   SIMPLIFIED ADMIN PANEL (6 tabs):
+     - overview  : key metrics, pending bKash requests, local upload info
+     - playlists : the 2 courses (gitStrum101 & gitStrum220) + local video upload
+                   (ONLY title + upload video from computer — no URL fields)
+     - students  : create/edit/delete students + per-course/video permissions
      - requests  : review manual bKash payment proofs & approve/reject
      - settings  : school branding, landing copy, bKash info & announcement
      - backup    : storage meter, JSON export/import & seed reset
@@ -13,14 +14,14 @@
   'use strict';
 
   const {
-    $, $$, esc, icon, illus, fmtDate, fmtDateTime, money, fmtBytes, totalDuration,
+    $, $$, esc, icon, illus, fmtDate, fmtDateTime, money, fmtBytes,
     statusBadge, readForm, copyText, downloadFile, toast, openModal, confirm,
-    classifyUrl, playerHTML, wirePlayer, navigate
+    playerHTML, wirePlayer, mountBlobPlayer, revokePlayerBlob, navigate
   } = UI;
 
   const TABS = [
     { id: 'overview', label: 'Overview', ico: 'grid' },
-    { id: 'playlists', label: 'Playlists & Videos', ico: 'film' },
+    { id: 'playlists', label: 'Courses & Videos', ico: 'film' },
     { id: 'students', label: 'Students', ico: 'users' },
     { id: 'requests', label: 'bKash Requests', ico: 'wallet' },
     { id: 'settings', label: 'Site Settings', ico: 'sliders' },
@@ -29,7 +30,6 @@
 
   const state = {
     tab: 'overview',
-    plQuery: '',
     stuQuery: '',
     stuStatus: 'all',
     reqFilter: 'new'
@@ -55,7 +55,6 @@
     const sameTab = tab === state.tab;
     state.tab = tab;
 
-    // Avoid wiping unsaved edits while the admin is actively typing in Settings.
     if (opts.soft && sameTab && tab === 'settings') {
       const form = $('#settings-form', root);
       if (form && form.contains(document.activeElement)) {
@@ -64,14 +63,8 @@
       }
     }
 
-    // Preserve focus if typing in search inputs during soft re-renders.
-    if (opts.soft && sameTab && (tab === 'playlists' || tab === 'students')) {
+    if (opts.soft && sameTab && tab === 'students') {
       const activeId = document.activeElement && document.activeElement.id;
-      if (activeId === 'pl-search' && $('#pl-list', root)) {
-        renderTabs(tab);
-        $('#pl-list', root).innerHTML = playlistsListHTML();
-        return;
-      }
       if (activeId === 'stu-search' && $('#stu-list', root)) {
         renderTabs(tab);
         $('#stu-list', root).innerHTML = studentsTableHTML();
@@ -86,12 +79,12 @@
           <div>
             <p class="kicker">Admin panel</p>
             <h1>${esc(s.schoolName)} Studio Control</h1>
-            <p class="muted">Manage guitar playlists, video lessons, student permissions, bKash payments and site branding.</p>
+            <p class="muted">Upload videos to gitStrum101 &amp; gitStrum220, manage students, permissions and bKash payments.</p>
           </div>
           <div class="row">
-            <button class="btn btn-sm" type="button" data-adm="new-playlist">${icon('plus')} Playlist</button>
+            <button class="btn btn-sm btn-primary" type="button" data-adm="new-video">${icon('upload')} Upload video</button>
             <button class="btn btn-sm" type="button" data-adm="new-student">${icon('plus')} Student</button>
-            <button class="btn btn-sm btn-primary" type="button" data-adm="export">${icon('download')} Export JSON</button>
+            <button class="btn btn-sm" type="button" data-adm="export">${icon('download')} Export JSON</button>
           </div>
         </header>
         <nav class="admin-tabs" id="admin-tabs" aria-label="Admin sections"></nav>
@@ -116,7 +109,7 @@
     const panel = $('#admin-panel');
     if (!panel) return;
     if (tab === 'overview') panel.innerHTML = overviewHTML();
-    else if (tab === 'playlists') panel.innerHTML = playlistsTabHTML();
+    else if (tab === 'playlists') panel.innerHTML = coursesTabHTML();
     else if (tab === 'students') panel.innerHTML = studentsTabHTML();
     else if (tab === 'requests') panel.innerHTML = requestsTabHTML();
     else if (tab === 'settings') panel.innerHTML = settingsTabHTML();
@@ -131,24 +124,14 @@
       const id = btn.dataset.id;
 
       try {
-        if (act === 'new-playlist') openPlaylistModal();
-        else if (act === 'edit-playlist') openPlaylistModal(Store.getPlaylist(id));
-        else if (act === 'del-playlist') {
-          const p = Store.getPlaylist(id);
-          if (!p) return;
-          const ok = await confirm(`Delete "${p.title}" and all ${p.videoIds.length} lesson(s) inside it?`, { title: 'Delete playlist', danger: true, okText: 'Delete' });
-          if (ok) { Store.deletePlaylist(id); toast('Playlist deleted.', 'info'); }
-        } else if (act === 'move-pl-up') Store.movePlaylist(id, -1);
-        else if (act === 'move-pl-down') Store.movePlaylist(id, 1);
-
-        else if (act === 'new-video') openVideoModal(null, btn.dataset.pl);
+        if (act === 'new-video') openVideoModal(null, btn.dataset.pl);
         else if (act === 'edit-video') openVideoModal(Store.getVideo(id));
         else if (act === 'preview-video') openPreviewModal(Store.getVideo(id));
         else if (act === 'del-video') {
           const v = Store.getVideo(id);
           if (!v) return;
-          const ok = await confirm(`Remove "${v.title}" from this playlist?`, { title: 'Delete lesson', danger: true, okText: 'Delete' });
-          if (ok) { Store.deleteVideo(id); toast('Lesson removed.', 'info'); }
+          const ok = await confirm(`Delete "${v.title}" and remove its uploaded video file?`, { title: 'Delete video', danger: true, okText: 'Delete' });
+          if (ok) { Store.deleteVideo(id); toast('Video deleted.', 'info'); }
         } else if (act === 'move-v-up') Store.moveVideo(id, -1);
         else if (act === 'move-v-down') Store.moveVideo(id, 1);
 
@@ -180,17 +163,17 @@
           const input = $('#backup-file', root);
           const file = input && input.files && input.files[0];
           if (!file) { toast('Choose a .json backup file first.', 'warn'); return; }
-          const ok = await confirm('Restoring a backup replaces all current users, playlists, videos, requests and settings. Continue?', { title: 'Restore from backup', danger: true, okText: 'Restore' });
+          const ok = await confirm('Restoring a backup replaces all current users, video list metadata, requests and settings. Continue?', { title: 'Restore from backup', danger: true, okText: 'Restore' });
           if (!ok) return;
           const text = await file.text();
           const summary = Store.importJSON(text);
-          toast(`Restored ${summary.users} users, ${summary.playlists} playlists, ${summary.videos} lessons.`, 'success', 4500);
+          toast(`Restored ${summary.users} users and ${summary.videos} video records.`, 'success', 4500);
           if (!Auth.currentUser()) navigate('/');
         } else if (act === 'reset-seed') {
-          const ok = await confirm('Reset all data back to the original gitStrum club demo dataset? This cannot be undone.', { title: 'Reset to seed data', danger: true, okText: 'Reset everything' });
+          const ok = await confirm('Reset all data (and clear uploaded videos) back to the default gitStrum101 & gitStrum220 setup?', { title: 'Reset to seed data', danger: true, okText: 'Reset everything' });
           if (!ok) return;
           Store.resetToSeed();
-          toast('Database reset to seed data.', 'info');
+          toast('Database reset to defaults.', 'info');
           if (!Auth.currentUser()) navigate('/');
         }
       } catch (err) {
@@ -199,11 +182,7 @@
     });
 
     root.addEventListener('input', e => {
-      if (e.target.id === 'pl-search') {
-        state.plQuery = e.target.value;
-        const list = $('#pl-list', root);
-        if (list) list.innerHTML = playlistsListHTML();
-      } else if (e.target.id === 'stu-search') {
+      if (e.target.id === 'stu-search') {
         state.stuQuery = e.target.value;
         const list = $('#stu-list', root);
         if (list) list.innerHTML = studentsTableHTML();
@@ -278,9 +257,9 @@
           <div class="small muted">${activeStudents} paid &amp; active</div>
         </article>
         <article class="card stat">
-          <div class="stat-l">${icon('film')} Playlists &amp; Lessons</div>
-          <div class="stat-n">${playlists.length} <span class="muted small" style="font-weight:500">/ ${videos.length} videos</span></div>
-          <div class="small muted">${playlists.filter(p => p.featured).length} featured on landing</div>
+          <div class="stat-l">${icon('film')} Courses &amp; Videos</div>
+          <div class="stat-n">${playlists.length} <span class="muted small" style="font-weight:500">/ ${videos.length} uploaded</span></div>
+          <div class="small muted">gitStrum101 &amp; gitStrum220</div>
         </article>
         <article class="card stat">
           <div class="stat-l">${icon('wallet')} Pending bKash</div>
@@ -288,9 +267,9 @@
           <div class="small muted">${Store.listRequests('approved').length} approved total</div>
         </article>
         <article class="card stat">
-          <div class="stat-l">${icon('database')} Local Storage</div>
+          <div class="stat-l">${icon('database')} Metadata Storage</div>
           <div class="stat-n">${fmtBytes(Store.byteSize())}</div>
-          <div class="small muted">${Store.isPersistent() ? 'Saved locally (metadata only)' : 'Storage blocked'}</div>
+          <div class="small muted">Videos stored in IndexedDB</div>
         </article>
       </div>
 
@@ -304,73 +283,41 @@
         </article>
 
         <article class="card guide">
-          <h3>${icon('info')} Hosting large (~1 GB) video lessons</h3>
-          <p class="muted small">Browser <code>localStorage</code> holds ~5 MB max and is used strictly for accounts, permissions, and lesson metadata.</p>
+          <h3>${icon('upload')} Uploading course videos</h3>
+          <p class="muted small">gitStrum club has 2 focused courses: <strong>gitStrum101</strong> and <strong>gitStrum220</strong>.</p>
           <ul>
-            <li><strong>Local / relative paths:</strong> Place MP4 (H.264/AAC) or WebM files in a <code>videos/</code> folder and enter <code>./videos/lesson1.mp4</code>.</li>
-            <li><strong>Cloud / CDN (recommended for ~1 GB):</strong> Upload to Cloudflare R2, AWS S3, Bunny CDN, or Backblaze B2 and paste the HTTPS link. The player uses <code>preload="metadata"</code> + HTTP range requests for smooth seeking.</li>
-            <li><strong>Embeds:</strong> YouTube, Vimeo, and Google Drive links are automatically embedded.</li>
-            <li><strong>Quick test:</strong> Use the <em>Local file preview</em> picker inside any lesson editor to preview a ~1 GB file from disk without uploading.</li>
+            <li>Go to <strong>Courses &amp; Videos</strong> and click <strong>Upload video</strong> on either course.</li>
+            <li>Enter a <strong>Video Title</strong> and pick the video file directly from your computer (MP4 or WebM).</li>
+            <li>Uploaded videos are stored in browser <strong>IndexedDB</strong> (designed for large files up to ~1 GB), while accounts and permissions stay lightweight in <code>localStorage</code>.</li>
+            <li>Use <strong>Students → Permissions</strong> to unlock <strong>gitStrum101</strong>, <strong>gitStrum220</strong>, or individual videos per student.</li>
           </ul>
         </article>
       </div>`;
   }
 
   /* ------------------------------------------------------------------ *
-   * Tab 2: Playlists & Videos
+   * Tab 2: Courses & Videos (ONLY gitStrum101 & gitStrum220, local upload)
    * ------------------------------------------------------------------ */
-  function playlistsTabHTML() {
-    return `
-      <div class="toolbar">
-        <div class="search">
-          ${icon('search')}
-          <input id="pl-search" type="search" placeholder="Search playlists or lessons…" value="${esc(state.plQuery)}">
-        </div>
-        <div class="spacer"></div>
-        <button class="btn btn-primary" type="button" data-adm="new-playlist">${icon('plus')} New playlist</button>
-      </div>
-      <div id="pl-list">${playlistsListHTML()}</div>`;
-  }
-
-  function playlistsListHTML() {
-    const q = state.plQuery.trim().toLowerCase();
-    const playlists = Store.listPlaylists();
-    if (!playlists.length) {
-      return `<div class="empty">${icon('music')}<p>No playlists yet. Create your first guitar course above.</p></div>`;
-    }
-
-    const cards = playlists.map((p, idx) => {
-      const allVideos = Store.listVideos(p.id);
-      const plMatch = !q || p.title.toLowerCase().includes(q) || p.description.toLowerCase().includes(q);
-      const videos = plMatch ? allVideos : allVideos.filter(v =>
-        v.title.toLowerCase().includes(q) || v.description.toLowerCase().includes(q) || v.url.toLowerCase().includes(q)
-      );
-      if (q && !plMatch && !videos.length) return '';
-
-      const dur = totalDuration(allVideos);
-      const rows = videos.map((v, vIdx) => {
-        const srcInfo = classifyUrl(v.url);
-        return `
-          <tr>
-            <td data-label="#" style="width:42px">${vIdx + 1}</td>
-            <td data-label="Lesson">
-              <strong>${esc(v.title)}</strong>
-              ${v.description ? `<small>${esc(v.description.slice(0, 90))}${v.description.length > 90 ? '…' : ''}</small>` : ''}
-            </td>
-            <td data-label="Duration" style="white-space:nowrap">${esc(v.duration || '—')}</td>
-            <td data-label="Source">
-              <span class="badge badge-muted no-dot">${esc(srcInfo.label)}</span>
-              <div class="url-cell" title="${esc(v.url)}">${esc(v.url)}</div>
-            </td>
-            <td class="actions">
-              <button class="icon-btn sm" type="button" title="Move up" data-adm="move-v-up" data-id="${esc(v.id)}" ${vIdx === 0 || q ? 'disabled' : ''}>${icon('up')}</button>
-              <button class="icon-btn sm" type="button" title="Move down" data-adm="move-v-down" data-id="${esc(v.id)}" ${vIdx === videos.length - 1 || q ? 'disabled' : ''}>${icon('down')}</button>
-              <button class="icon-btn sm" type="button" title="Preview video" data-adm="preview-video" data-id="${esc(v.id)}">${icon('play')}</button>
-              <button class="icon-btn sm" type="button" title="Edit lesson" data-adm="edit-video" data-id="${esc(v.id)}">${icon('edit')}</button>
-              <button class="icon-btn sm danger" type="button" title="Delete lesson" data-adm="del-video" data-id="${esc(v.id)}">${icon('trash')}</button>
-            </td>
-          </tr>`;
-      }).join('');
+  function coursesTabHTML() {
+    const courses = Store.listPlaylists();
+    return courses.map(p => {
+      const videos = Store.listVideos(p.id);
+      const rows = videos.map((v, vIdx) => `
+        <tr>
+          <td data-label="#" style="width:42px">${vIdx + 1}</td>
+          <td data-label="Title"><strong>${esc(v.title)}</strong></td>
+          <td data-label="Uploaded file">
+            <span class="badge badge-muted no-dot">${esc(fmtBytes(v.fileSize || 0))}</span>
+            <small>${esc(v.fileName || 'Local video')}</small>
+          </td>
+          <td class="actions">
+            <button class="icon-btn sm" type="button" title="Move up" data-adm="move-v-up" data-id="${esc(v.id)}" ${vIdx === 0 ? 'disabled' : ''}>${icon('up')}</button>
+            <button class="icon-btn sm" type="button" title="Move down" data-adm="move-v-down" data-id="${esc(v.id)}" ${vIdx === videos.length - 1 ? 'disabled' : ''}>${icon('down')}</button>
+            <button class="icon-btn sm" type="button" title="Play video" data-adm="preview-video" data-id="${esc(v.id)}">${icon('play')}</button>
+            <button class="icon-btn sm" type="button" title="Edit video" data-adm="edit-video" data-id="${esc(v.id)}">${icon('edit')}</button>
+            <button class="icon-btn sm danger" type="button" title="Delete video" data-adm="del-video" data-id="${esc(v.id)}">${icon('trash')}</button>
+          </td>
+        </tr>`).join('');
 
       return `
         <article class="card pl-admin">
@@ -380,209 +327,109 @@
               <div class="row">
                 <h3>${esc(p.title)}</h3>
                 <span class="badge badge-amber no-dot">${esc(p.level)}</span>
-                ${p.featured ? `<span class="badge badge-ok no-dot">${icon('star')} Featured</span>` : ''}
               </div>
-              <p class="small muted" style="margin:0">${allVideos.length} lesson${allVideos.length === 1 ? '' : 's'}${dur ? ` · ${dur}` : ''}${p.description ? ` — ${esc(p.description)}` : ''}</p>
+              <p class="small muted" style="margin:0">${videos.length} video${videos.length === 1 ? '' : 's'} uploaded — ${esc(p.description)}</p>
             </div>
-            <div class="row">
-              <button class="icon-btn sm" type="button" title="Move playlist up" data-adm="move-pl-up" data-id="${esc(p.id)}" ${idx === 0 ? 'disabled' : ''}>${icon('up')}</button>
-              <button class="icon-btn sm" type="button" title="Move playlist down" data-adm="move-pl-down" data-id="${esc(p.id)}" ${idx === playlists.length - 1 ? 'disabled' : ''}>${icon('down')}</button>
-              <button class="btn btn-sm btn-primary" type="button" data-adm="new-video" data-pl="${esc(p.id)}">${icon('plus')} Add lesson</button>
-              <button class="btn btn-sm" type="button" data-adm="edit-playlist" data-id="${esc(p.id)}">${icon('edit')} Edit</button>
-              <button class="icon-btn sm danger" type="button" title="Delete playlist" data-adm="del-playlist" data-id="${esc(p.id)}">${icon('trash')}</button>
-            </div>
+            <button class="btn btn-sm btn-primary" type="button" data-adm="new-video" data-pl="${esc(p.id)}">${icon('upload')} Upload video</button>
           </header>
           ${videos.length ? `
             <div class="table-wrap">
               <table class="table stack-sm">
-                <thead><tr><th>#</th><th>Lesson</th><th>Duration</th><th>Video source</th><th style="text-align:right">Actions</th></tr></thead>
+                <thead><tr><th>#</th><th>Video title</th><th>Uploaded file</th><th style="text-align:right">Actions</th></tr></thead>
                 <tbody>${rows}</tbody>
               </table>
-            </div>` : `<div class="empty">${icon('film')}<p>No lessons in this playlist yet.</p></div>`}
+            </div>` : `<div class="empty">${icon('upload')}<p>No videos uploaded to <strong>${esc(p.title)}</strong> yet. Click <strong>Upload video</strong> above to add one from your computer.</p></div>`}
         </article>`;
-    }).filter(Boolean).join('');
-
-    return cards || `<div class="empty">${icon('search')}<p>No playlists or lessons match "${esc(state.plQuery)}".</p></div>`;
+    }).join('');
   }
 
-  function openPlaylistModal(pl) {
-    const isEdit = !!pl;
-    const levels = ['Beginner', 'Beginner – Intermediate', 'Intermediate', 'Advanced', 'All levels'];
-    const covers = [
-      { id: 'acoustic', label: 'Acoustic Guitar' },
-      { id: 'mic', label: 'Studio Condenser Mic' },
-      { id: 'electric', label: 'Electric Guitar' }
-    ];
-    openModal({
-      kicker: isEdit ? 'Edit playlist' : 'New playlist',
-      title: isEdit ? pl.title : 'Create guitar playlist',
-      body: `
-        <form id="pl-form" class="form-grid" novalidate>
-          <label class="field full"><span>Playlist title <b class="req">*</b></span>
-            <input name="title" type="text" required value="${esc(pl ? pl.title : '')}" placeholder="e.g. Acoustic Foundations" autofocus>
-          </label>
-          <label class="field"><span>Skill level</span>
-            <select name="level">${levels.map(l => `<option value="${esc(l)}" ${pl && pl.level === l ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
-          </label>
-          <label class="field"><span>Studio artwork</span>
-            <select name="cover">${covers.map(c => `<option value="${c.id}" ${pl && pl.cover === c.id ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}</select>
-          </label>
-          <label class="field full"><span>Description</span>
-            <textarea name="description" rows="3" placeholder="What students will learn in this playlist…">${esc(pl ? pl.description : '')}</textarea>
-          </label>
-          <label class="check full">
-            <input type="checkbox" name="featured" ${!pl || pl.featured ? 'checked' : ''}>
-            <span>Show as a featured course on the public landing page</span>
-          </label>
-          <div class="form-error full" id="pl-err" hidden></div>
-          <div class="modal-actions full">
-            <button class="btn btn-ghost" type="button" data-close>Cancel</button>
-            <button class="btn btn-primary" type="submit">${icon('check')} ${isEdit ? 'Save playlist' : 'Create playlist'}</button>
-          </div>
-        </form>`,
-      onMount: (el, api) => {
-        el.querySelector('[data-close]').onclick = () => api.close();
-        el.querySelector('#pl-form').addEventListener('submit', e => {
-          e.preventDefault();
-          const d = readForm(e.target);
-          const err = $('#pl-err', el);
-          err.hidden = true;
-          try {
-            if (isEdit) Store.updatePlaylist(pl.id, d);
-            else Store.createPlaylist(d);
-            toast(isEdit ? 'Playlist updated.' : 'Playlist created.', 'success');
-            api.close();
-          } catch (ex) {
-            err.textContent = ex.message;
-            err.hidden = false;
-          }
-        });
-      }
-    });
-  }
-
+  /** Simplified Upload/Edit Video modal: ONLY Course, Title, and Local Video Upload. */
   function openVideoModal(video, defaultPlaylistId) {
     const isEdit = !!video;
-    const playlists = Store.listPlaylists();
-    if (!playlists.length) {
-      toast('Create a playlist first before adding a lesson.', 'warn');
-      return;
-    }
-    const targetPl = video ? video.playlistId : (defaultPlaylistId || playlists[0].id);
-    let localBlobUrl = null;
+    const courses = Store.listPlaylists();
+    const targetPl = video ? video.playlistId : (defaultPlaylistId || courses[0].id);
+    let previewBlobUrl = null;
 
     openModal({
-      kicker: isEdit ? 'Edit video lesson' : 'Add video lesson',
-      title: isEdit ? video.title : 'New guitar lesson',
-      size: 'lg',
+      kicker: isEdit ? 'Edit video' : 'Upload from computer',
+      title: isEdit ? video.title : 'Upload course video',
+      size: 'md',
       onClose: () => {
-        if (localBlobUrl) {
-          URL.revokeObjectURL(localBlobUrl);
-          localBlobUrl = null;
+        if (previewBlobUrl) {
+          URL.revokeObjectURL(previewBlobUrl);
+          previewBlobUrl = null;
         }
       },
       body: `
-        <form id="video-form" class="form-grid" novalidate>
-          <label class="field"><span>Playlist <b class="req">*</b></span>
-            <select name="playlistId">${playlists.map(p => `<option value="${esc(p.id)}" ${p.id === targetPl ? 'selected' : ''}>${esc(p.title)}</option>`).join('')}</select>
+        <form id="video-form" class="stack" novalidate>
+          <label class="field"><span>Course <b class="req">*</b></span>
+            <select name="playlistId">${courses.map(p => `<option value="${esc(p.id)}" ${p.id === targetPl ? 'selected' : ''}>${esc(p.title)}</option>`).join('')}</select>
           </label>
-          <label class="field"><span>Duration</span>
-            <input name="duration" type="text" value="${esc(video ? video.duration : '')}" placeholder="e.g. 14:20">
+          <label class="field"><span>Video title <b class="req">*</b></span>
+            <input name="title" type="text" required value="${esc(video ? video.title : '')}" placeholder="e.g. Lesson 1 — Open Chords" autofocus>
           </label>
-          <label class="field full"><span>Lesson title <b class="req">*</b></span>
-            <input name="title" type="text" required value="${esc(video ? video.title : '')}" placeholder="e.g. Smooth chord transitions" autofocus>
-          </label>
-          <label class="field full"><span>Video URL or path <b class="req">*</b></span>
-            <div class="input-group">
-              <input name="url" id="v-url-input" type="text" required value="${esc(video ? video.url : '')}" placeholder="./videos/lesson-01.mp4 or https://cdn.example.com/lesson.mp4">
-              <button class="btn btn-sm" type="button" id="v-preview-btn">${icon('play')} Preview URL</button>
-            </div>
-            <small class="hint" id="v-url-hint">Supports local paths (<code>./videos/...</code>), CDN/S3/R2 links (for ~1 GB files), YouTube, Vimeo &amp; Google Drive.</small>
-          </label>
-
-          <div class="field full">
-            <span class="field-label">Optional local file preview (not saved to localStorage)</span>
-            <div class="dropzone">
-              <div class="row-between">
-                <input type="file" id="v-local-file" accept="video/*">
-                <span class="small muted" id="v-local-meta">Test a ~1 GB video file from disk via <code>URL.createObjectURL</code>.</span>
-              </div>
-              <div class="row" id="v-local-actions" hidden style="margin-top:.55rem">
-                <button class="btn btn-sm" type="button" id="v-fill-rel"></button>
-              </div>
+          <div class="field">
+            <span class="field-label">${isEdit ? 'Replace video file <small class="faint">(optional)</small>' : 'Upload video from your computer <b class="req">*</b>'}</span>
+            <div class="dropzone stack">
+              <input type="file" id="v-file" accept="video/*" ${isEdit ? '' : 'required'}>
+              <span class="small muted" id="v-file-meta">${isEdit ? `Current file: <strong>${esc(video.fileName)}</strong> (${fmtBytes(video.fileSize || 0)})` : 'Choose an MP4 or WebM file directly from your computer.'}</span>
             </div>
           </div>
-
-          <div class="preview-slot full" id="v-preview-slot"></div>
-
-          <label class="field full"><span>Lesson description</span>
-            <textarea name="description" rows="2" placeholder="Short summary shown below the video player…">${esc(video ? video.description : '')}</textarea>
-          </label>
-          <label class="field full"><span>Practice notes</span>
-            <textarea name="notes" rows="2" placeholder="BPM target, chord shapes, tips for students…">${esc(video ? video.notes : '')}</textarea>
-          </label>
-          <div class="form-error full" id="v-err" hidden></div>
-          <div class="modal-actions full">
+          <div class="preview-slot" id="v-preview-slot"></div>
+          <div class="form-error" id="v-err" hidden></div>
+          <div class="modal-actions">
             <button class="btn btn-ghost" type="button" data-close>Cancel</button>
-            <button class="btn btn-primary" type="submit">${icon('check')} ${isEdit ? 'Save lesson' : 'Add lesson'}</button>
+            <button class="btn btn-primary" type="submit" id="v-submit">${icon('upload')} ${isEdit ? 'Save changes' : 'Upload video'}</button>
           </div>
         </form>`,
       onMount: (el, api) => {
-        const urlInput = $('#v-url-input', el);
-        const urlHint = $('#v-url-hint', el);
+        const fileInput = $('#v-file', el);
+        const fileMeta = $('#v-file-meta', el);
         const previewSlot = $('#v-preview-slot', el);
-        const fileInput = $('#v-local-file', el);
-        const localMeta = $('#v-local-meta', el);
-        const localActions = $('#v-local-actions', el);
-        const fillRelBtn = $('#v-fill-rel', el);
-
-        function refreshHint() {
-          const info = classifyUrl(urlInput.value);
-          urlHint.innerHTML = urlInput.value.trim()
-            ? `Detected source: <strong>${esc(info.label)}</strong> · Streams directly via URL without storing video bytes in <code>localStorage</code>.`
-            : 'Supports local paths (<code>./videos/...</code>), CDN/S3/R2 links (for ~1 GB files), YouTube, Vimeo &amp; Google Drive.';
-        }
-        refreshHint();
-        urlInput.addEventListener('input', refreshHint);
-
-        $('#v-preview-btn', el).addEventListener('click', () => {
-          const val = urlInput.value.trim();
-          if (!val) { toast('Enter a video URL or path first.', 'warn'); return; }
-          previewSlot.innerHTML = playerHTML(val, $('#video-form', el).elements.title.value || 'Preview');
-          wirePlayer(previewSlot);
-        });
+        const submitBtn = $('#v-submit', el);
+        const titleInput = $('#video-form', el).elements.title;
 
         fileInput.addEventListener('change', () => {
           const file = fileInput.files && fileInput.files[0];
           if (!file) return;
-          if (localBlobUrl) URL.revokeObjectURL(localBlobUrl);
-          localBlobUrl = URL.createObjectURL(file);
-          localMeta.innerHTML = `Previewing <strong>${esc(file.name)}</strong> (${fmtBytes(file.size)}) — session-only preview.`;
-          fillRelBtn.textContent = `Use path ./videos/${file.name}`;
-          fillRelBtn.onclick = () => {
-            urlInput.value = `./videos/${file.name}`;
-            refreshHint();
-            toast('Filled relative path — place the file in your videos/ folder.', 'info');
-          };
-          localActions.hidden = false;
-          previewSlot.innerHTML = playerHTML(localBlobUrl, file.name);
+          if (previewBlobUrl) URL.revokeObjectURL(previewBlobUrl);
+          previewBlobUrl = URL.createObjectURL(file);
+          fileMeta.innerHTML = `Selected: <strong>${esc(file.name)}</strong> (${fmtBytes(file.size)})`;
+          if (!titleInput.value.trim()) {
+            titleInput.value = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+          }
+          previewSlot.innerHTML = playerHTML(previewBlobUrl, file.name);
           wirePlayer(previewSlot);
         });
 
         el.querySelector('[data-close]').onclick = () => api.close();
-        el.querySelector('#video-form').addEventListener('submit', e => {
+
+        el.querySelector('#video-form').addEventListener('submit', async e => {
           e.preventDefault();
           const d = readForm(e.target);
+          const file = fileInput.files && fileInput.files[0];
           const err = $('#v-err', el);
           err.hidden = true;
+
+          if (!d.title) { err.textContent = 'Please enter a video title.'; err.hidden = false; return; }
+          if (!isEdit && !file) { err.textContent = 'Please choose a video file from your computer.'; err.hidden = false; return; }
+
+          submitBtn.disabled = true;
+          submitBtn.textContent = 'Saving video…';
           try {
-            if (isEdit) Store.updateVideo(video.id, d);
-            else Store.createVideo(d);
-            toast(isEdit ? 'Lesson updated.' : 'Lesson added to playlist.', 'success');
+            if (isEdit) {
+              await Store.updateVideo(video.id, { playlistId: d.playlistId, title: d.title, file: file || null });
+              toast('Video updated.', 'success');
+            } else {
+              await Store.createVideo({ playlistId: d.playlistId, title: d.title, file });
+              toast('Video uploaded successfully.', 'success');
+            }
             api.close();
           } catch (ex) {
-            err.textContent = ex.message;
+            err.textContent = ex.message || 'Could not save video.';
             err.hidden = false;
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = `${icon('upload')} ${isEdit ? 'Save changes' : 'Upload video'}`;
           }
         });
       }
@@ -592,20 +439,22 @@
   function openPreviewModal(video) {
     if (!video) return;
     const pl = Store.getPlaylist(video.playlistId);
+    let slotEl = null;
     openModal({
-      kicker: pl ? pl.title : 'Lesson preview',
+      kicker: pl ? pl.title : 'Video preview',
       title: video.title,
       size: 'lg',
+      onClose: () => { if (slotEl) revokePlayerBlob(slotEl); },
       body: `
-        ${playerHTML(video.url, video.title)}
+        <div id="adm-preview-slot"></div>
         <div class="row-between muted small" style="margin-top:.8rem">
-          <span>Source: <code>${esc(video.url)}</code></span>
-          <span>${esc(video.duration || '')}</span>
+          <span>File: <strong>${esc(video.fileName || 'Local video')}</strong></span>
+          <span>${fmtBytes(video.fileSize || 0)}</span>
         </div>
-        ${video.description ? `<p class="muted" style="margin-top:.6rem">${esc(video.description)}</p>` : ''}
         <div class="modal-actions"><button class="btn btn-primary" type="button" data-close>Close</button></div>`,
       onMount: (el, api) => {
-        wirePlayer(el);
+        slotEl = $('#adm-preview-slot', el);
+        mountBlobPlayer(slotEl, video.fileId, video.title);
         el.querySelector('[data-close]').onclick = () => api.close();
       }
     });
@@ -652,12 +501,15 @@
 
     const rows = students.map(u => {
       const eff = Auth.paymentStatus(u);
-      const plCount = u.permissions.playlists.length;
+      const grantedCourses = u.permissions.playlists.map(pid => {
+        const p = Store.getPlaylist(pid);
+        return p ? p.title : pid;
+      });
       const vidCount = playlists.reduce((acc, p) => acc + Auth.accessibleVideos(u, p).length, 0);
-      const grantedVids = playlists.reduce((acc, p) => acc + Store.listVideos(p.id).filter(v => Auth.hasVideoGrant(u, v)).length, 0);
-      const accessNote = eff === 'paid'
-        ? `${vidCount} lesson${vidCount === 1 ? '' : 's'} active`
-        : `${grantedVids} granted (waiting payment)`;
+      const accessLine = grantedCourses.length ? grantedCourses.join(', ') : 'No full course';
+      const subLine = eff === 'paid'
+        ? `${vidCount} video${vidCount === 1 ? '' : 's'} active`
+        : 'Waiting payment verification';
 
       return `
         <tr>
@@ -670,8 +522,8 @@
             <small>${u.payment.trxId ? `TrxID <code>${esc(u.payment.trxId)}</code>` : 'No TrxID'}${u.payment.validUntil ? ` · until ${fmtDate(u.payment.validUntil)}` : ''}</small>
           </td>
           <td data-label="Permissions">
-            <strong>${plCount} playlist${plCount === 1 ? '' : 's'}</strong>
-            <small>${accessNote}</small>
+            <strong>${esc(accessLine)}</strong>
+            <small>${subLine}</small>
           </td>
           <td class="actions">
             <button class="btn btn-sm btn-primary" type="button" data-adm="perms-student" data-id="${esc(u.id)}">${icon('shield')} Permissions</button>
@@ -684,7 +536,7 @@
     return `
       <div class="table-wrap">
         <table class="table stack-sm">
-          <thead><tr><th>Student</th><th>Payment status</th><th>Unlocked access</th><th style="text-align:right">Actions</th></tr></thead>
+          <thead><tr><th>Student</th><th>Payment status</th><th>Unlocked courses</th><th style="text-align:right">Actions</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>`;
@@ -693,7 +545,7 @@
   function openStudentModal(user) {
     const isEdit = !!user;
     const s = Store.getSettings();
-    const playlists = Store.listPlaylists();
+    const courses = Store.listPlaylists();
     const pay = user ? user.payment : { status: 'paid', trxId: '', amount: s.courseFee, lastPaymentDate: Store.todayISO(), validUntil: Store.addDays(Store.todayISO(), s.accessDays) };
 
     openModal({
@@ -755,9 +607,9 @@
 
           ${isEdit ? '' : `
             <div class="field full">
-              <span class="field-label">Initial unlocked playlists</span>
+              <span class="field-label">Initial unlocked courses</span>
               <div class="check-list">
-                ${playlists.map(p => `<label class="check-tile"><input type="checkbox" name="playlists[]" value="${esc(p.id)}"> ${esc(p.title)}</label>`).join('') || '<span class="faint">No playlists created yet.</span>'}
+                ${courses.map(p => `<label class="check-tile"><input type="checkbox" name="playlists[]" value="${esc(p.id)}"> ${esc(p.title)}</label>`).join('')}
               </div>
             </div>`}
 
@@ -848,8 +700,8 @@
     const initial = Store.getUser(userId);
     if (!initial) return;
 
-    const modal = openModal({
-      kicker: 'Video & playlist access',
+    return openModal({
+      kicker: 'Course & video access',
       title: `Permissions — ${initial.name}`,
       size: 'lg',
       body: '<div id="perm-body"></div>',
@@ -858,19 +710,19 @@
           const u = Store.getUser(userId);
           if (!u) { api.close(); return; }
           const eff = Auth.paymentStatus(u);
-          const playlists = Store.listPlaylists();
+          const courses = Store.listPlaylists();
           const s = Store.getSettings();
 
           const payAlert = eff !== 'paid' ? `
             <div class="callout warn" style="margin-bottom:1rem">
               ${icon('alert')}
               <div class="grow">
-                <p><strong>Payment is currently ${eff === 'expired' ? 'Expired / Due' : 'Pending Verification'}.</strong> Toggles below are saved, but the student cannot play videos until payment is Paid / Active.</p>
+                <p><strong>Payment is currently ${eff === 'expired' ? 'Expired / Due' : 'Pending Verification'}.</strong> Toggles below are saved, but the student cannot watch videos until payment is Paid / Active.</p>
                 <button class="btn btn-sm btn-ok" type="button" id="perm-mark-paid" style="margin-top:.5rem">${icon('check')} Mark Paid / Active (+${s.accessDays} days)</button>
               </div>
             </div>` : '';
 
-          const blocks = playlists.map(p => {
+          const blocks = courses.map(p => {
             const hasPl = Auth.hasPlaylistGrant(u, p.id);
             const videos = Store.listVideos(p.id);
             return `
@@ -879,9 +731,9 @@
                   <span class="mini-cover">${illus(p.cover)}</span>
                   <div class="grow">
                     <strong>${esc(p.title)}</strong>
-                    <small>${esc(p.level)} · ${videos.length} lesson${videos.length === 1 ? '' : 's'}</small>
+                    <small>${esc(p.level)} · ${videos.length} video${videos.length === 1 ? '' : 's'}</small>
                   </div>
-                  <label class="switch" title="Grant entire playlist">
+                  <label class="switch" title="Grant entire course">
                     <input type="checkbox" data-perm-pl="${esc(p.id)}" ${hasPl ? 'checked' : ''}>
                     <span class="slider"></span>
                   </label>
@@ -892,15 +744,15 @@
                       const hasV = Auth.hasVideoGrant(u, v);
                       return `
                         <li>
-                          <span class="grow">${esc(v.title)} ${v.duration ? `<span class="faint small">(${esc(v.duration)})</span>` : ''}</span>
-                          ${hasPl ? `<span class="via">via playlist</span>` : ''}
-                          <label class="switch sm" title="${hasPl ? 'Included by playlist access' : 'Grant individual lesson'}">
+                          <span class="grow">${esc(v.title)}</span>
+                          ${hasPl ? `<span class="via">via course</span>` : ''}
+                          <label class="switch sm" title="${hasPl ? 'Included by course access' : 'Grant individual video'}">
                             <input type="checkbox" data-perm-v="${esc(v.id)}" ${hasV ? 'checked' : ''} ${hasPl ? 'disabled' : ''}>
                             <span class="slider"></span>
                           </label>
                         </li>`;
                     }).join('')}
-                  </ul>` : ''}
+                  </ul>` : `<p class="small faint" style="margin:.6rem 0 0">No videos uploaded to ${esc(p.title)} yet.</p>`}
               </div>`;
           }).join('');
 
@@ -908,12 +760,12 @@
             <div class="row-between" style="margin-bottom:.9rem">
               <div class="row">Login ID <code>${esc(u.loginId)}</code> ${statusBadge(eff)}</div>
               <div class="row">
-                <button class="btn btn-sm" type="button" id="perm-all-on">Grant all playlists</button>
+                <button class="btn btn-sm" type="button" id="perm-all-on">Grant both courses</button>
                 <button class="btn btn-sm btn-ghost" type="button" id="perm-all-off">Revoke all</button>
               </div>
             </div>
             ${payAlert}
-            ${blocks || `<div class="empty">${icon('music')}<p>No playlists created yet.</p></div>`}
+            ${blocks}
             <div class="modal-actions"><button class="btn btn-primary" type="button" data-close>Done</button></div>`;
 
           el.querySelector('[data-close]').onclick = () => api.close();
@@ -931,7 +783,7 @@
               draw();
             };
           }
-          $('#perm-all-on', el).onclick = () => { Store.setAllAccess(u.id, true); toast('Granted all playlists.', 'success', 1800); draw(); };
+          $('#perm-all-on', el).onclick = () => { Store.setAllAccess(u.id, true); toast('Granted both courses.', 'success', 1800); draw(); };
           $('#perm-all-off', el).onclick = () => { Store.setAllAccess(u.id, false); toast('Revoked all permissions.', 'info', 1800); draw(); };
         }
 
@@ -940,11 +792,11 @@
           const vId = e.target.dataset.permV;
           if (plId) {
             Store.setPlaylistAccess(userId, plId, e.target.checked);
-            toast(e.target.checked ? 'Playlist unlocked for student.' : 'Playlist locked for student.', 'info', 1600);
+            toast(e.target.checked ? 'Course unlocked for student.' : 'Course locked for student.', 'info', 1600);
             draw();
           } else if (vId) {
             Store.setVideoAccess(userId, vId, e.target.checked);
-            toast(e.target.checked ? 'Lesson unlocked for student.' : 'Lesson locked for student.', 'info', 1600);
+            toast(e.target.checked ? 'Video unlocked for student.' : 'Video locked for student.', 'info', 1600);
             draw();
           }
         });
@@ -952,7 +804,6 @@
         draw();
       }
     });
-    return modal;
   }
 
   /* ------------------------------------------------------------------ *
@@ -1004,7 +855,7 @@
               <button class="icon-btn sm" type="button" title="Copy TrxID" data-adm="copy-trx" data-val="${esc(r.trxId)}">${icon('copy')}</button>
             </dd>
             <dt>Amount</dt><dd>${money(r.amount)}</dd>
-            <dt>Playlists</dt><dd>${plTitles.length ? esc(plTitles.join(', ')) : '—'}</dd>
+            <dt>Courses</dt><dd>${plTitles.length ? esc(plTitles.join(', ')) : '—'}</dd>
             ${r.email ? `<dt>Email</dt><dd>${esc(r.email)}</dd>` : ''}
             ${r.message ? `<dt>Message</dt><dd>${esc(r.message)}</dd>` : ''}
             ${linked ? `<dt>Student</dt><dd><code>${esc(linked.loginId)}</code> (${esc(linked.name)})</dd>` : ''}
@@ -1039,7 +890,7 @@
     const students = Store.listUsers('student');
     const matched = r.userId ? Store.getUser(r.userId) : students.find(u => Store.cleanPhone(u.phone) === Store.cleanPhone(r.phone));
     const defaultMode = matched ? 'existing' : 'new';
-    const playlists = Store.listPlaylists();
+    const courses = Store.listPlaylists();
     const pre = new Set(r.requestedPlaylists);
 
     openModal({
@@ -1089,16 +940,16 @@
           </label>
 
           <div class="field full">
-            <span class="field-label">Playlists to unlock</span>
+            <span class="field-label">Courses to unlock</span>
             <div class="check-list">
-              ${playlists.map(p => `<label class="check-tile"><input type="checkbox" name="playlists[]" value="${esc(p.id)}" ${pre.has(p.id) ? 'checked' : ''}> ${esc(p.title)}</label>`).join('')}
+              ${courses.map(p => `<label class="check-tile"><input type="checkbox" name="playlists[]" value="${esc(p.id)}" ${pre.has(p.id) ? 'checked' : ''}> ${esc(p.title)}</label>`).join('')}
             </div>
           </div>
 
           <div class="form-error full" id="app-err" hidden></div>
           <div class="modal-actions full">
             <button class="btn btn-ghost" type="button" data-close>Cancel</button>
-            <button class="btn btn-ok" type="submit">${icon('check')} Approve &amp; Unlock Playlists</button>
+            <button class="btn btn-ok" type="submit">${icon('check')} Approve &amp; Unlock Courses</button>
           </div>
         </form>`,
       onMount: (el, api) => {
@@ -1136,7 +987,7 @@
             const unlockedNames = (d.playlists || []).map(pid => {
               const p = Store.getPlaylist(pid);
               return p ? p.title : pid;
-            }).join(', ') || 'No new playlists';
+            }).join(', ') || 'No new courses';
 
             const smsText = res.password
               ? `Welcome to ${s.schoolName}! Your bKash payment (${r.trxId}) is verified.\nLogin ID: ${res.user.loginId}\nPassword: ${res.password}\nUnlocked: ${unlockedNames}`
@@ -1152,7 +1003,7 @@
                   <dt>Login ID</dt><dd>${esc(res.user.loginId)}</dd>
                   ${res.password ? `<dt>Password</dt><dd>${esc(res.password)}</dd>` : `<dt>Password</dt><dd>(kept existing password)</dd>`}
                   <dt>Valid until</dt><dd>${fmtDate(res.user.payment.validUntil)}</dd>
-                  <dt>Playlists</dt><dd>${esc(unlockedNames)}</dd>
+                  <dt>Courses</dt><dd>${esc(unlockedNames)}</dd>
                 </dl>
                 <div class="modal-actions">
                   <button class="btn" type="button" id="copy-sms">${icon('copy')} Copy SMS / WhatsApp message</button>
@@ -1259,15 +1110,15 @@
       <div class="grid-2">
         <article class="card stack">
           <h3>${icon('download')} Export &amp; storage</h3>
-          <p class="muted small">All accounts, playlists, video URLs, permissions, bKash requests and site settings are saved in your browser's <code>localStorage</code>.</p>
+          <p class="muted small">Accounts, permissions, bKash requests, settings and video titles live in <code>localStorage</code>. Uploaded video files stay in browser <strong>IndexedDB</strong> on this computer.</p>
           <div>
-            <div class="row-between small"><span>Used: <strong>${fmtBytes(bytes)}</strong></span><span class="muted">~5 MB browser limit (${pct}%)</span></div>
+            <div class="row-between small"><span>Metadata used: <strong>${fmtBytes(bytes)}</strong></span><span class="muted">~5 MB limit (${pct}%)</span></div>
             <div class="meter"><span style="width:${pct}%"></span></div>
           </div>
           <dl class="kv">
             <dt>Accounts</dt><dd>${Store.listUsers().length} (${Store.listUsers('student').length} students)</dd>
-            <dt>Playlists</dt><dd>${Store.listPlaylists().length}</dd>
-            <dt>Lessons</dt><dd>${Store.listVideos().length} (stored as URLs/paths)</dd>
+            <dt>Courses</dt><dd>2 (gitStrum101, gitStrum220)</dd>
+            <dt>Uploaded videos</dt><dd>${Store.listVideos().length}</dd>
             <dt>bKash requests</dt><dd>${Store.listRequests('all').length}</dd>
           </dl>
           <button class="btn btn-primary" type="button" data-adm="export">${icon('download')} Download JSON backup</button>
@@ -1275,16 +1126,16 @@
 
         <article class="card stack">
           <h3>${icon('upload')} Restore or reset</h3>
-          <p class="muted small">Import a previously exported <code>gitstrum-club-backup-*.json</code> file to restore all school data on this or another browser.</p>
+          <p class="muted small">Import a previously exported <code>gitstrum-club-backup-*.json</code> file to restore accounts, permissions, and settings.</p>
           <div class="dropzone stack">
             <input type="file" id="backup-file" accept=".json,application/json">
             <button class="btn" type="button" data-adm="import-json">${icon('upload')} Restore from JSON file</button>
           </div>
           <hr>
           <div>
-            <h4 style="color:#ffb4b4;margin-bottom:.3rem">Reset to demo seed data</h4>
-            <p class="small muted">Restores the default gitStrum club playlists, sample videos, and demo accounts.</p>
-            <button class="btn btn-danger btn-sm" type="button" data-adm="reset-seed">${icon('alert')} Reset to seed data</button>
+            <h4 style="color:#ffb4b4;margin-bottom:.3rem">Reset to default setup</h4>
+            <p class="small muted">Restores the default gitStrum101 &amp; gitStrum220 courses, demo accounts, and clears uploaded local videos.</p>
+            <button class="btn btn-danger btn-sm" type="button" data-adm="reset-seed">${icon('alert')} Reset everything</button>
           </div>
         </article>
       </div>`;

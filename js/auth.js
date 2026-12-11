@@ -117,8 +117,8 @@
       const unlocked = user ? videos.filter(v => this.canAccessVideo(user, v)).length : 0;
       let state = 'locked';
       if (user && user.role === 'admin') state = 'full';
-      else if (granted && !this.isPaymentActive(user)) state = 'awaiting';
-      else if (fullGrant || (total && unlocked === total)) state = 'full';
+      else if ((fullGrant || granted > 0) && !this.isPaymentActive(user)) state = 'awaiting';
+      else if ((fullGrant && this.isPaymentActive(user)) || (total && unlocked === total)) state = 'full';
       else if (unlocked > 0) state = 'partial';
       return { state, total, granted, unlocked, fullGrant };
     },

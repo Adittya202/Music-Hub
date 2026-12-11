@@ -173,21 +173,21 @@
         awaiting: `<span class="badge badge-warn">Pending payment</span>`,
         locked: `<span class="badge badge-muted">${icon('lock')} Locked</span>`
       }[a.state];
-      const pct = a.total ? Math.round((a.unlocked / a.total) * 100) : 0;
+      const pct = a.total ? Math.round((a.unlocked / a.total) * 100) : (a.state === 'full' ? 100 : 0);
       return `<li>
-          <div><strong>${esc(p.title)}</strong><small>${esc(p.level)} · ${a.total} lesson${a.total === 1 ? '' : 's'}${a.unlocked ? ` · ${done} completed` : ''}</small></div>
+          <div><strong>${esc(p.title)}</strong><small>${esc(p.level)} · ${a.total} video${a.total === 1 ? '' : 's'}${a.unlocked ? ` · ${done} completed` : ''}</small></div>
           ${badge}
-          <div class="progress" title="${a.unlocked} of ${a.total} lessons unlocked"><span style="width:${pct}%"></span></div>
+          <div class="progress" title="${a.unlocked} of ${a.total} videos unlocked"><span style="width:${pct}%"></span></div>
         </li>`;
     }).join('');
     const unlocked = playableList(user).length;
     $('#dash-courses').innerHTML = `
-      <h3>${icon('music')} Enrolled courses &amp; playlists</h3>
-      <p class="muted small" style="margin:0">${unlocked} lesson${unlocked === 1 ? '' : 's'} unlocked for you. Lessons not in your plan stay locked until the admin grants them.</p>
-      <ul class="course-status">${items || '<li class="faint">No playlists published yet.</li>'}</ul>`;
+      <h3>${icon('music')} Enrolled courses</h3>
+      <p class="muted small" style="margin:0">${unlocked} video${unlocked === 1 ? '' : 's'} unlocked for you. Courses not in your plan stay locked until the admin grants them.</p>
+      <ul class="course-status">${items}</ul>`;
   }
 
-  /** Mount/refresh the video player. Rebuilds only when the lesson or URL changes. */
+  /** Mount/refresh the video player. Rebuilds only when the lesson or uploaded file changes. */
   function renderPlayer(user) {
     const slot = $('#player-slot'), meta = $('#player-meta');
     const list = playableList(user);
@@ -195,7 +195,7 @@
 
     if (v && !Auth.canAccessVideo(user, v)) {
       // Access was revoked (or payment expired) while this lesson was open.
-      toast('Your access to this lesson was updated by the admin.', 'warn');
+      toast('Your access to this video was updated by the admin.', 'warn');
       v = null; state.currentVideoId = null;
     }
     if (!v && state.focusPlaylistId) {
@@ -206,62 +206,66 @@
     if (!v) v = list.find(x => !user.progress[x.id]) || list[0] || null;
 
     if (!v) {
-      state.currentVideoId = null; state.renderedKey = 'empty:' + Auth.paymentStatus(user);
+      state.currentVideoId = null;
       const status = Auth.paymentStatus(user);
-      const text = status === 'pending' ? 'Your bKash payment is pending verification. Your lessons will appear here as soon as the admin approves it.'
-        : status === 'expired' ? 'Your access has expired. Renew via bKash and your unlocked playlists will be back instantly.'
-        : 'No lessons are unlocked for your account yet. The admin will grant your playlists shortly.';
-      slot.innerHTML = `<div class="player-frame"><div class="player-empty locked">${icon('lock')}<p><strong>Nothing to play yet</strong><br>${esc(text)}</p>
+      const hasUnlockedCourse = Store.listPlaylists().some(p => Auth.canAccessPlaylist(user, p));
+      const emptyKey = `empty:${status}:${hasUnlockedCourse}`;
+      if (state.renderedKey !== emptyKey) {
+        UI.revokePlayerBlob(slot);
+        state.renderedKey = emptyKey;
+      }
+      const text = status === 'pending' ? 'Your bKash payment is pending verification. Your courses will unlock automatically once approved.'
+        : status === 'expired' ? 'Your access has expired. Renew via bKash and your courses will be back instantly.'
+        : hasUnlockedCourse ? 'Your course is unlocked! Videos will appear here as soon as the instructor uploads them.'
+        : 'No courses are unlocked for your account yet. The admin will grant access shortly.';
+      slot.innerHTML = `<div class="player-frame"><div class="player-empty ${hasUnlockedCourse ? '' : 'locked'}">${icon(hasUnlockedCourse ? 'film' : 'lock')}<p><strong>${hasUnlockedCourse ? 'Waiting for videos' : 'Nothing to play yet'}</strong><br>${esc(text)}</p>
         ${status !== 'paid' ? `<button class="btn btn-bkash btn-sm" type="button" data-action="open-bkash">${icon('wallet')} Pay with bKash</button>` : ''}</div></div>`;
-      meta.innerHTML = `<p class="muted small" style="margin:0">${icon('info')} Locked lessons are listed on the right so you can see what's coming.</p>`;
+      meta.innerHTML = `<p class="muted small" style="margin:0">${icon('info')} Your courses (gitStrum101 &amp; gitStrum220) are listed on the right.</p>`;
       return;
     }
 
     state.currentVideoId = v.id;
     state.openPlaylists.add(v.playlistId);
-    const key = `${v.id}|${v.url}`;
+    const key = `${v.id}|${v.fileId}`;
     if (state.renderedKey !== key) {
-      slot.innerHTML = UI.playerHTML(v.url, v.title);
-      UI.wirePlayer(slot);
       state.renderedKey = key;
+      UI.mountBlobPlayer(slot, v.fileId, v.title);
     }
     const pl = Store.getPlaylist(v.playlistId);
     const done = !!user.progress[v.id];
     const idx = list.findIndex(x => x.id === v.id);
     meta.innerHTML = `
-      <p class="kicker">${esc(pl ? pl.title : '')} · Lesson ${(pl ? pl.videoIds.indexOf(v.id) : 0) + 1}</p>
+      <p class="kicker">${esc(pl ? pl.title : '')} · Video ${(pl ? pl.videoIds.indexOf(v.id) : 0) + 1}</p>
       <h2>${esc(v.title)}</h2>
-      <div class="row small muted" style="margin-bottom:.8rem">${v.duration ? `<span>${icon('play')} ${esc(v.duration)}</span>` : ''}${done ? `<span class="badge badge-ok">Completed</span>` : ''}</div>
-      ${v.description ? `<p class="muted">${esc(v.description)}</p>` : ''}
-      ${v.notes ? `<div class="notes"><strong>Practice notes:</strong>\n${esc(v.notes)}</div>` : ''}
+      ${done ? `<div class="row small muted" style="margin-bottom:.8rem"><span class="badge badge-ok">Completed</span></div>` : ''}
       <div class="row" style="margin-top:1rem">
         <button class="btn btn-sm" type="button" data-dash="prev" ${idx <= 0 ? 'disabled' : ''}>${icon('up')} Previous</button>
         <button class="btn btn-sm ${done ? 'btn-ok' : ''}" type="button" data-dash="complete">${icon('check')} ${done ? 'Completed' : 'Mark complete'}</button>
-        <button class="btn btn-sm btn-primary" type="button" data-dash="next" ${idx >= list.length - 1 ? 'disabled' : ''}>${icon('next')} Next lesson</button>
+        <button class="btn btn-sm btn-primary" type="button" data-dash="next" ${idx >= list.length - 1 ? 'disabled' : ''}>${icon('next')} Next video</button>
       </div>`;
   }
 
-  /** Library sidebar: permitted lessons are clickable; locked ones show a reason and NO url. */
+  /** Library sidebar: permitted videos are clickable; locked ones show a reason and never mount a blob. */
   function renderLibrary(user) {
     const lib = $('#library');
     const toggle = $('#toggle-locked'); if (toggle) toggle.checked = state.showLocked;
     const html = Store.listPlaylists().map(p => {
       const videos = Store.listVideos(p.id);
       const a = Auth.playlistAccess(user, p);
-      const anyAccess = a.unlocked > 0;
+      const anyAccess = a.unlocked > 0 || a.state === 'full';
       if (!anyAccess && !state.showLocked) return '';
       const open = state.openPlaylists.has(p.id) || (anyAccess && state.openPlaylists.size === 0);
       const rows = videos.map(v => {
         if (Auth.canAccessVideo(user, v)) {
           const active = v.id === state.currentVideoId, done = !!user.progress[v.id];
           return `<li><button class="lib-v${active ? ' active' : ''}${done ? ' done' : ''}" type="button" data-play="${esc(v.id)}" aria-current="${active}">
-            ${icon(done ? 'check' : 'play')}<span>${esc(v.title)}</span><small>${esc(v.duration || '')}</small></button></li>`;
+            ${icon(done ? 'check' : 'play')}<span>${esc(v.title)}</span></button></li>`;
         }
         if (!state.showLocked) return '';
         return `<li><div class="lib-v locked" title="${esc(Auth.lockReason(user, v))}">${icon('lock')}<span>${esc(v.title)}</span><small>Locked</small></div></li>`;
       }).join('');
       const reason = !anyAccess && videos.length ? Auth.lockReason(user, videos[0]) : '';
-      const sub = a.state === 'full' ? `${a.total} lessons · unlocked` : a.state === 'partial' ? `${a.unlocked}/${a.total} lessons unlocked` : a.state === 'awaiting' ? 'Pending payment' : 'Locked';
+      const sub = a.state === 'full' ? `${a.total} video${a.total === 1 ? '' : 's'} · unlocked` : a.state === 'partial' ? `${a.unlocked}/${a.total} videos unlocked` : a.state === 'awaiting' ? 'Pending payment' : 'Locked';
       return `
         <div class="lib-pl${open ? ' open' : ''}${anyAccess ? '' : ' is-locked'}" data-pl="${esc(p.id)}">
           <button class="lib-pl-head" type="button" data-toggle-pl="${esc(p.id)}" aria-expanded="${open}">
@@ -271,10 +275,10 @@
             ${icon('down', 'chev')}
           </button>
           ${reason ? `<p class="lock-msg">${icon('info')} ${esc(reason)}</p>` : ''}
-          <ol class="lib-videos">${rows || '<li class="faint small" style="padding:.4rem .6rem">No lessons yet.</li>'}</ol>
+          <ol class="lib-videos">${rows || '<li class="faint small" style="padding:.4rem .6rem">No videos uploaded yet.</li>'}</ol>
         </div>`;
     }).join('');
-    lib.innerHTML = html || `<div class="empty">${icon('lock')}<p>No unlocked playlists yet.</p></div>`;
+    lib.innerHTML = html || `<div class="empty">${icon('lock')}<p>No unlocked courses yet.</p></div>`;
   }
 
   /* ------------------------------------------------------------------ *
