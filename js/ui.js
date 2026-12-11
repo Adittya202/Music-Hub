@@ -203,11 +203,22 @@
     }
   }
 
-  function playerHTML(src, title) {
+  function youtubeThumb(url) {
+    const id = Store.extractYouTubeId(url);
+    return id ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : '';
+  }
+
+  function playerHTML(src, title, opts) {
+    opts = opts || {};
     if (!src) {
       return `<div class="player-frame"><div class="player-empty">${icon('film')}<p>No video uploaded for this lesson yet.</p></div></div>`;
     }
-    return `<div class="player-frame"><video class="player-media" controls preload="metadata" playsinline controlslist="nodownload" src="${esc(src)}" title="${esc(title || 'Lesson video')}"></video></div>`;
+    const ytId = Store.extractYouTubeId(src);
+    if (ytId) {
+      const qs = opts.autoplay ? 'autoplay=1&rel=0&modestbranding=1' : 'rel=0&modestbranding=1';
+      return `<div class="player-frame"><iframe class="player-media" src="https://www.youtube-nocookie.com/embed/${ytId}?${qs}" title="${esc(title || 'Lesson video')}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>`;
+    }
+    return `<div class="player-frame"><video class="player-media" controls ${opts.autoplay ? 'autoplay ' : ''}preload="metadata" playsinline controlslist="nodownload" src="${esc(src)}" title="${esc(title || 'Lesson video')}"></video></div>`;
   }
 
   function wirePlayer(root) {
@@ -221,12 +232,23 @@
     });
   }
 
-  /** Mount a video URL (Supabase Storage or local preview blob) into `container`. */
-  function mountVideoPlayer(container, url, title) {
+  /** Mount a video URL (YouTube unlisted, Supabase Storage, or local preview blob) into `container`. */
+  function mountVideoPlayer(container, url, title, opts) {
     if (!container) return;
     revokePlayerBlob(container);
-    container.innerHTML = playerHTML(url, title);
+    container.innerHTML = playerHTML(url, title, opts);
     wirePlayer(container);
+  }
+
+  function videoThumbHTML(v, canPlay) {
+    if (!canPlay) {
+      return `<button class="vid-thumb is-locked" type="button" data-hp="locked" aria-label="Pay to unlock"><span class="vid-thumb-play"><span>${icon('lock')}</span></span></button>`;
+    }
+    const thumb = youtubeThumb(v.videoUrl);
+    return `<button class="vid-thumb" type="button" data-hp="watch" data-id="${esc(v.id)}" aria-label="Play ${esc(v.title)}">
+      ${thumb ? `<img src="${esc(thumb)}" alt="${esc(v.title)}" loading="lazy">` : icon('film')}
+      <span class="vid-thumb-play"><span>${icon('play')}</span></span>
+    </button>`;
   }
 
   function renderSyncBanner(st) {
@@ -623,7 +645,7 @@
               <p class="small muted" style="margin:0" id="home-pl-sub"></p>
             </div>
             <div class="row">
-              ${isAdmin ? `<button class="btn btn-sm btn-primary" type="button" data-hp="upload">${icon('upload')} Upload video</button>` : ''}
+              ${isAdmin ? `<button class="btn btn-sm btn-primary" type="button" data-hp="upload">${icon('plus')} Add video</button>` : ''}
               <button class="icon-btn sm" type="button" title="Close playlist" data-hp="close-panel">${icon('x')}</button>
             </div>
           </header>
@@ -647,14 +669,20 @@
     } else if (isAdmin) {
       const rows = videos.map((v, idx) => {
         const isPlaying = v.id === homeState.currentVideoId;
+        const isYT = !!Store.extractYouTubeId(v.videoUrl);
         return `
           <tr draggable="true" data-drag-idx="${idx}" class="${isPlaying ? 'playlist-row-active' : ''}">
             <td data-label="Order" style="width:68px">
               <span class="drag-handle" title="Drag to reorder"><span class="drag-dots">⋮⋮</span> ${idx + 1}</span>
             </td>
-            <td data-label="Video title">
-              <strong>${esc(v.title)}</strong>
-              <small>${esc(v.fileName || 'Local video')} · ${fmtBytes(v.fileSize || 0)}</small>
+            <td data-label="Video">
+              <div class="vid-cell">
+                ${videoThumbHTML(v, true)}
+                <div>
+                  <button class="vid-title-btn" type="button" data-hp="watch" data-id="${esc(v.id)}">${esc(v.title)}</button>
+                  <small>${isYT ? 'YouTube (Unlisted)' : `${esc(v.fileName || 'Uploaded video')} · ${fmtBytes(v.fileSize || 0)}`}</small>
+                </div>
+              </div>
             </td>
             <td class="actions">
               <button class="icon-btn sm" type="button" title="Move up" data-hp="move-up" data-id="${esc(v.id)}" ${idx === 0 ? 'disabled' : ''}>${icon('up')}</button>
@@ -668,7 +696,7 @@
       body.innerHTML = `
         <div class="table-wrap">
           <table class="table stack-sm">
-            <thead><tr><th>#</th><th>Video title</th><th style="text-align:right">Actions</th></tr></thead>
+            <thead><tr><th>#</th><th>Video</th><th style="text-align:right">Actions</th></tr></thead>
             <tbody id="home-pl-tbody">${rows}</tbody>
           </table>
         </div>`;
@@ -680,7 +708,16 @@
         return `
           <tr class="${isPlaying ? 'playlist-row-active' : ''}">
             <td data-label="#" style="width:42px">${idx + 1}</td>
-            <td data-label="Video title"><strong>${esc(v.title)}</strong></td>
+            <td data-label="Video">
+              <div class="vid-cell">
+                ${videoThumbHTML(v, canPlay)}
+                <div>
+                  ${canPlay
+            ? `<button class="vid-title-btn" type="button" data-hp="watch" data-id="${esc(v.id)}">${esc(v.title)}</button>`
+            : `<strong>${esc(v.title)}</strong>`}
+                </div>
+              </div>
+            </td>
             <td data-label="Status">
               ${!canPlay ? `<span class="badge badge-muted">${icon('lock')} Locked</span>`
             : isPlaying ? `<span class="badge badge-amber">Now playing</span>`
@@ -697,7 +734,7 @@
       body.innerHTML = `
         <div class="table-wrap">
           <table class="table stack-sm">
-            <thead><tr><th>#</th><th>Video title</th><th>Status</th><th style="text-align:right">Watch</th></tr></thead>
+            <thead><tr><th>#</th><th>Video</th><th>Status</th><th style="text-align:right">Watch</th></tr></thead>
             <tbody id="home-pl-tbody">${rows}</tbody>
           </table>
         </div>`;
@@ -721,7 +758,7 @@
     const key = `${v.id}|${v.videoUrl}`;
     if (homeState.renderedKey !== key) {
       homeState.renderedKey = key;
-      mountVideoPlayer(slot, v.videoUrl, v.title);
+      mountVideoPlayer(slot, v.videoUrl, v.title, { autoplay: true });
     }
     const playable = Auth.accessibleVideos(user, course);
     const idx = playable.findIndex(x => x.id === v.id);
@@ -969,7 +1006,7 @@
     $, $$, esc, icon, illus, fmtDate, fmtDateTime, money, initials, fmtBytes, parseDuration, totalDuration,
     statusBadge, STATUS, readForm, copyText, downloadFile, brandMarkup,
     toast, openModal, closeAllModals, confirm: confirmDialog,
-    playerHTML, wirePlayer, mountVideoPlayer, revokePlayerBlob,
+    playerHTML, wirePlayer, mountVideoPlayer, revokePlayerBlob, youtubeThumb,
     navigate, render, currentPath,
     openBkashModal, openLoginModal, logout, init
   };

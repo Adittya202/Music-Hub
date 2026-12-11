@@ -91,6 +91,14 @@
     return String(name || 'video.mp4').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 120);
   }
 
+  /** Extract the 11-char YouTube video ID from any YouTube URL (including unlisted). */
+  function extractYouTubeId(raw) {
+    const u = String(raw || '').trim();
+    if (!u) return null;
+    const m = u.match(/(?:youtube(?:-nocookie)?\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/)|youtu\.be\/)([\w-]{11})/i);
+    return m ? m[1] : null;
+  }
+
   /* ------------------------------------------------------------------ *
    * SHA-256 (synchronous, dependency-free) for salted password hashes.
    * ------------------------------------------------------------------ */
@@ -412,7 +420,7 @@
     getStatus() { return Object.assign({}, status); },
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
 
-    uid, todayISO, generatePassword, sha256,
+    uid, todayISO, generatePassword, sha256, extractYouTubeId,
     cleanPhone, isValidBDPhone, cleanTrx, isValidTrx,
 
     /* ---------- Settings ---------- */
@@ -519,9 +527,25 @@
       const p = findPlaylist(data.playlistId);
       const title = String(data.title || '').trim();
       need(title, 'Video title is required.');
-      need(data.file, 'Please choose a video file from your computer.');
 
-      const { storagePath, videoUrl } = await this.uploadVideoFile(p.id, data.file);
+      let storagePath = '', videoUrl = '', fileName = '', fileSize = 0, fileType = 'video/mp4';
+      const ytId = extractYouTubeId(data.youtubeUrl);
+
+      if (data.youtubeUrl && String(data.youtubeUrl).trim()) {
+        need(ytId, 'Please paste a valid YouTube video URL (e.g. https://youtu.be/... or https://www.youtube.com/watch?v=...).');
+        videoUrl = `https://www.youtube.com/watch?v=${ytId}`;
+        fileName = 'YouTube';
+        fileType = 'video/youtube';
+      } else {
+        need(data.file, 'Please choose a video file from your computer or paste a YouTube unlisted URL.');
+        const uploaded = await this.uploadVideoFile(p.id, data.file);
+        storagePath = uploaded.storagePath;
+        videoUrl = uploaded.videoUrl;
+        fileName = data.file.name || 'video.mp4';
+        fileSize = data.file.size || 0;
+        fileType = data.file.type || 'video/mp4';
+      }
+
       const nextOrder = p.videoIds.length;
       const row = {
         id: uid('v'),
@@ -532,13 +556,13 @@
         notes: (data.notes || '').trim(),
         video_url: videoUrl,
         storage_path: storagePath,
-        file_name: data.file.name || 'video.mp4',
-        file_size: data.file.size || 0,
-        file_type: data.file.type || 'video/mp4',
+        file_name: fileName,
+        file_size: fileSize,
+        file_type: fileType,
         sort_order: nextOrder,
         uploaded_at: nowISO()
       };
-      const saved = unwrap(await sb().from('videos').insert(row).select().single(), 'Could not save video metadata.');
+      const saved = unwrap(await sb().from('videos').insert(row).select().single(), 'Could not save video.');
       const mapped = mapVideoRow(saved);
       db.videos.push(mapped);
       rebuildPlaylistVideoIds();
@@ -560,7 +584,17 @@
         update.sort_order = this.listVideos(targetPl).length;
       }
       let oldPath = '';
-      if (patch.file) {
+      if (patch.youtubeUrl && String(patch.youtubeUrl).trim()) {
+        const ytId = extractYouTubeId(patch.youtubeUrl);
+        need(ytId, 'Please paste a valid YouTube video URL.');
+        oldPath = v.storagePath;
+        update.storage_path = '';
+        update.video_url = `https://www.youtube.com/watch?v=${ytId}`;
+        update.file_name = 'YouTube';
+        update.file_size = 0;
+        update.file_type = 'video/youtube';
+        update.uploaded_at = nowISO();
+      } else if (patch.file) {
         const uploaded = await this.uploadVideoFile(targetPl, patch.file);
         oldPath = v.storagePath;
         update.storage_path = uploaded.storagePath;

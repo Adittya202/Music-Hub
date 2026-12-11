@@ -87,8 +87,8 @@
           </td>
           <td data-label="Enrolled Courses">
             ${enrolled.length
-              ? enrolled.map(c => `<span class="badge badge-amber no-dot">${esc(c)}</span>`).join(' ')
-              : '<span class="muted small">None</span>'}
+          ? enrolled.map(c => `<span class="badge badge-amber no-dot">${esc(c)}</span>`).join(' ')
+          : '<span class="muted small">None</span>'}
           </td>
           <td data-label="Payment">
             ${statusBadge(eff)}
@@ -128,14 +128,14 @@
               </div>
             </div>
             ${st.loading && !st.ready ? `<div class="loading-state"><span class="spinner"></span> Loading requests from Supabase…</div>`
-              : visibleReqs.length ? `
+        : visibleReqs.length ? `
                 <div class="table-wrap">
                   <table class="table stack-sm">
                     <thead><tr><th>Applicant</th><th>Course</th><th>bKash TrxID</th><th>Status</th><th style="text-align:right">Actions</th></tr></thead>
                     <tbody>${reqRows}</tbody>
                   </table>
                 </div>`
-              : `<div class="empty">${icon('check')}<p>No ${state.reqFilter === 'new' ? 'pending ' : ''}bKash payment requests.</p></div>`}
+          : `<div class="empty">${icon('check')}<p>No ${state.reqFilter === 'new' ? 'pending ' : ''}bKash payment requests.</p></div>`}
           </article>
 
           <!-- Enrolled Students & Courses -->
@@ -145,14 +145,14 @@
               <button class="btn btn-sm btn-primary" type="button" data-adm="new-student">${icon('plus')} Add student</button>
             </div>
             ${st.loading && !st.ready ? `<div class="loading-state"><span class="spinner"></span> Loading students from Supabase…</div>`
-              : students.length ? `
+        : students.length ? `
                 <div class="table-wrap">
                   <table class="table stack-sm">
                     <thead><tr><th>Student</th><th>Enrolled courses</th><th>Payment status</th><th style="text-align:right">Actions</th></tr></thead>
                     <tbody>${stuRows}</tbody>
                   </table>
                 </div>`
-              : `<div class="empty">${icon('users')}<p>No students enrolled yet.</p></div>`}
+          : `<div class="empty">${icon('users')}<p>No students enrolled yet.</p></div>`}
           </article>
         </div>
       </div>`;
@@ -199,19 +199,21 @@
   }
 
   /* ------------------------------------------------------------------ *
-   * Local Video Upload Modal (used directly inside Home course playlists)
-   * ONLY Course, Video Title, and Upload Video from Computer
+   * Add / Edit Video Modal (used directly inside Home course playlists)
+   * Supports: Upload from computer OR Unlisted YouTube URL (with thumbnail)
    * ------------------------------------------------------------------ */
   function openVideoModal(video, defaultPlaylistId) {
     const isEdit = !!video;
     const courses = Store.listPlaylists();
     if (!courses.length) { toast('Courses are not loaded yet.', 'warn'); return; }
     const targetPl = video ? video.playlistId : (defaultPlaylistId || courses[0].id);
+    const initialIsYT = !!(video && Store.extractYouTubeId(video.videoUrl));
+    const defaultSource = initialIsYT ? 'youtube' : 'file';
     let previewBlobUrl = null;
 
     openModal({
-      kicker: isEdit ? 'Edit video' : 'Upload from computer',
-      title: isEdit ? video.title : 'Upload course video',
+      kicker: isEdit ? 'Edit video' : 'Add course video',
+      title: isEdit ? video.title : 'Add video to playlist',
       size: 'md',
       onClose: () => {
         const ps = $('#v-preview-slot');
@@ -230,26 +232,69 @@
           <label class="field"><span>Video title <b class="req">*</b></span>
             <input name="title" type="text" required value="${esc(video ? video.title : '')}" placeholder="e.g. Lesson 1 — Open Chords" autofocus>
           </label>
+
           <div class="field">
-            <span class="field-label">${isEdit ? 'Replace video file <small class="faint">(optional)</small>' : 'Upload video from your computer <b class="req">*</b>'}</span>
-            <div class="dropzone stack">
-              <input type="file" id="v-file" accept="video/*" ${isEdit ? '' : 'required'}>
-              <span class="small muted" id="v-file-meta">${isEdit ? `Current file: <strong>${esc(video.fileName || 'Uploaded video')}</strong> (${fmtBytes(video.fileSize || 0)})` : 'Choose an MP4 or WebM file directly from your computer.'}</span>
+            <span class="field-label">Video source <b class="req">*</b></span>
+            <div class="row">
+              <label class="check-tile"><input type="radio" name="sourceType" value="file" ${defaultSource === 'file' ? 'checked' : ''}> ${icon('upload')} Upload from computer</label>
+              <label class="check-tile"><input type="radio" name="sourceType" value="youtube" ${defaultSource === 'youtube' ? 'checked' : ''}> ${icon('play')} YouTube unlisted URL</label>
             </div>
           </div>
+
+          <div class="field" id="src-file-box" ${defaultSource === 'file' ? '' : 'hidden'}>
+            <span class="field-label">${isEdit && !initialIsYT ? 'Replace video file <small class="faint">(optional)</small>' : 'Choose video from your computer'}</span>
+            <div class="dropzone stack">
+              <input type="file" id="v-file" accept="video/*">
+              <span class="small muted" id="v-file-meta">${isEdit && !initialIsYT ? `Current file: <strong>${esc(video.fileName || 'Uploaded video')}</strong> (${fmtBytes(video.fileSize || 0)})` : 'Choose an MP4 or WebM file directly from your computer.'}</span>
+            </div>
+          </div>
+
+          <div class="field" id="src-yt-box" ${defaultSource === 'youtube' ? '' : 'hidden'}>
+            <span class="field-label">Unlisted YouTube URL</span>
+            <input type="url" id="v-yt-url" name="youtubeUrl" value="${initialIsYT ? esc(video.videoUrl) : ''}" placeholder="https://youtu.be/... or https://www.youtube.com/watch?v=..." spellcheck="false">
+            <small class="hint">Paste any unlisted YouTube video link — its YouTube thumbnail will show automatically in the playlist.</small>
+          </div>
+
           <div class="preview-slot" id="v-preview-slot"></div>
           <div class="form-error" id="v-err" hidden></div>
           <div class="modal-actions">
             <button class="btn btn-ghost" type="button" data-close>Cancel</button>
-            <button class="btn btn-primary" type="submit" id="v-submit">${icon('upload')} ${isEdit ? 'Save changes' : 'Upload video'}</button>
+            <button class="btn btn-primary" type="submit" id="v-submit">${icon('check')} ${isEdit ? 'Save changes' : 'Add video'}</button>
           </div>
         </form>`,
       onMount: (el, api) => {
+        const form = $('#video-form', el);
+        const fileBox = $('#src-file-box', el);
+        const ytBox = $('#src-yt-box', el);
         const fileInput = $('#v-file', el);
         const fileMeta = $('#v-file-meta', el);
+        const ytInput = $('#v-yt-url', el);
         const previewSlot = $('#v-preview-slot', el);
         const submitBtn = $('#v-submit', el);
-        const titleInput = $('#video-form', el).elements.title;
+        const titleInput = form.elements.title;
+
+        function renderYTPreview() {
+          const thumb = UI.youtubeThumb(ytInput.value);
+          if (thumb) {
+            previewSlot.innerHTML = `<div class="yt-preview-card"><img src="${esc(thumb)}" alt="YouTube thumbnail preview"><span class="yt-preview-badge">YouTube Thumbnail Ready</span></div>`;
+          } else {
+            previewSlot.innerHTML = '';
+          }
+        }
+
+        if (defaultSource === 'youtube' && ytInput.value) renderYTPreview();
+
+        $$('input[name="sourceType"]', form).forEach(radio => {
+          radio.addEventListener('change', () => {
+            const isYT = radio.value === 'youtube' && radio.checked;
+            fileBox.hidden = isYT;
+            ytBox.hidden = !isYT;
+            if (isYT) renderYTPreview();
+            else previewSlot.innerHTML = previewBlobUrl ? playerHTML(previewBlobUrl, titleInput.value || 'Preview') : '';
+          });
+        });
+
+        ytInput.addEventListener('input', renderYTPreview);
 
         fileInput.addEventListener('change', () => {
           const file = fileInput.files && fileInput.files[0];
@@ -266,26 +311,48 @@
 
         el.querySelector('[data-close]').onclick = () => api.close();
 
-        el.querySelector('#video-form').addEventListener('submit', async e => {
+        form.addEventListener('submit', async e => {
           e.preventDefault();
-          const d = readForm(e.target);
+          const d = readForm(form);
+          const isYT = d.sourceType === 'youtube';
           const file = fileInput.files && fileInput.files[0];
+          const ytUrl = (d.youtubeUrl || '').trim();
           const err = $('#v-err', el);
           err.hidden = true;
 
           if (!d.title) { err.textContent = 'Please enter a video title.'; err.hidden = false; return; }
-          if (!isEdit && !file) { err.textContent = 'Please choose a video file from your computer.'; err.hidden = false; return; }
+          if (isYT) {
+            if (!Store.extractYouTubeId(ytUrl)) {
+              err.textContent = 'Please paste a valid YouTube link (e.g. https://youtu.be/... or https://www.youtube.com/watch?v=...).';
+              err.hidden = false;
+              return;
+            }
+          } else if (!isEdit && !file) {
+            err.textContent = 'Please choose a video file from your computer.';
+            err.hidden = false;
+            return;
+          }
 
           const origHTML = submitBtn.innerHTML;
           submitBtn.disabled = true;
-          submitBtn.innerHTML = `<span class="spinner"></span> ${file ? 'Uploading to Supabase…' : 'Saving…'}`;
+          submitBtn.innerHTML = `<span class="spinner"></span> ${!isYT && file ? 'Uploading to Supabase…' : 'Saving…'}`;
           try {
             if (isEdit) {
-              await Store.updateVideo(video.id, { playlistId: d.playlistId, title: d.title, file: file || null });
+              await Store.updateVideo(video.id, {
+                playlistId: d.playlistId,
+                title: d.title,
+                youtubeUrl: isYT ? ytUrl : '',
+                file: !isYT ? (file || null) : null
+              });
               toast('Video updated.', 'success');
             } else {
-              await Store.createVideo({ playlistId: d.playlistId, title: d.title, file });
-              toast('Video uploaded to Supabase.', 'success');
+              await Store.createVideo({
+                playlistId: d.playlistId,
+                title: d.title,
+                youtubeUrl: isYT ? ytUrl : '',
+                file: !isYT ? file : null
+              });
+              toast(isYT ? 'YouTube video added to playlist.' : 'Video uploaded to Supabase.', 'success');
             }
             api.close();
           } catch (ex) {
@@ -551,8 +618,8 @@
                 ${videos.length ? `
                   <ul class="perm-videos">
                     ${videos.map(v => {
-                      const hasV = Auth.hasVideoGrant(u, v);
-                      return `
+              const hasV = Auth.hasVideoGrant(u, v);
+              return `
                         <li>
                           <span class="grow">${esc(v.title)}</span>
                           ${hasPl ? `<span class="via">via course</span>` : ''}
@@ -561,7 +628,7 @@
                             <span class="slider"></span>
                           </label>
                         </li>`;
-                    }).join('')}
+            }).join('')}
                   </ul>` : ''}
               </div>`;
           }).join('');
