@@ -72,7 +72,17 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 1.2rem 0; }
 [hidden] { display: none !important; }
 
 .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
-.ico { width: 1.1em; height: 1.1em; vertical-align: -.18em; flex: none; }
+.ico {
+  width: 1.15em;
+  height: 1.15em;
+  vertical-align: -.2em;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .skip-link { position: absolute; left: -999px; top: 8px; background: var(--amber); color: #1a120b; padding: 8px 12px; border-radius: 8px; z-index: 100; }
 .skip-link:focus { left: 8px; }
 .noscript { padding: 2rem; text-align: center; }

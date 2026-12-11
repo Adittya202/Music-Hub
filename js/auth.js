@@ -9,7 +9,7 @@
      on its own.
 
    ACCESS RULE for students:
-     payment is ACTIVE (status 'paid' and not past validUntil)
+     payment is ACTIVE (status 'paid' — lifetime access once approved)
      AND ( playlist is granted  -> every lesson in it, incl. future ones
            OR the single lesson is granted )
    Admins can see everything.
@@ -72,13 +72,12 @@
     isAdmin(u) { u = u || this.currentUser(); return !!u && u.role === 'admin'; },
 
     /* ---------------- Payment ---------------- */
-    /** Effective status: 'paid' automatically becomes 'expired' after validUntil. */
+    /** Effective status: 'paid' (lifetime access) or 'pending'. */
     paymentStatus(user) {
       if (!user) return 'pending';
       if (user.role === 'admin') return 'paid';
       const p = user.payment || {};
-      if (p.status === 'paid' && p.validUntil && p.validUntil < Store.todayISO()) return 'expired';
-      return ['paid', 'pending', 'expired'].includes(p.status) ? p.status : 'pending';
+      return p.status === 'paid' ? 'paid' : 'pending';
     },
     isPaymentActive(user) { return this.paymentStatus(user) === 'paid'; },
 
@@ -128,9 +127,8 @@
       if (!user) return 'Log in to watch this lesson.';
       if (this.canAccessVideo(user, video)) return null;
       const status = this.paymentStatus(user);
-      if (this.hasVideoGrant(user, video)) {
-        if (status === 'pending') return 'Unlocked for you — waiting for your bKash payment to be verified.';
-        if (status === 'expired') return 'Your access has expired. Renew via bKash to keep watching.';
+      if (this.hasVideoGrant(user, video) && status === 'pending') {
+        return 'Unlocked for you — waiting for your bKash payment to be verified.';
       }
       return 'Not in your plan yet. Ask the admin to unlock this lesson.';
     }

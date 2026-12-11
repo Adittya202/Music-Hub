@@ -52,9 +52,8 @@
     const courses = Store.listPlaylists();
 
     const payCallout = {
-      paid: `<div class="callout ok">${icon('check')}<p>Your access is active${p.validUntil ? ` until <strong>${fmtDate(p.validUntil)}</strong>` : ''}.</p></div>`,
-      pending: `<div class="callout warn">${icon('bell')}<p>Your bKash payment is pending verification. Courses unlock once approved.</p></div>`,
-      expired: `<div class="callout bad">${icon('alert')}<p>Your access period has expired. Renew via bKash to unlock your courses.</p></div>`
+      paid: `<div class="callout ok">${icon('check')}<p>Your payment is verified with <strong>lifetime access</strong> to your enrolled courses.</p></div>`,
+      pending: `<div class="callout warn">${icon('bell')}<p>Your bKash payment is pending verification. Courses unlock for lifetime once approved.</p></div>`
     }[status];
 
     const courseRows = courses.map(c => {
@@ -110,11 +109,10 @@
               <dt>bKash TrxID</dt><dd class="mono">${esc(p.trxId || '—')}</dd>
               <dt>Last payment</dt><dd>${fmtDate(p.lastPaymentDate)}</dd>
               <dt>Amount</dt><dd>${p.amount ? money(p.amount) : '—'}</dd>
-              <dt>Valid until</dt><dd>${fmtDate(p.validUntil)}</dd>
             </dl>
             ${payCallout}
             ${pendingReq ? `<p class="small muted" style="margin-top:.8rem">${icon('info')} Proof <code>${esc(pendingReq.trxId)}</code> submitted ${fmtDateTime(pendingReq.createdAt)} — awaiting verification.</p>` : ''}
-            ${status !== 'paid' ? `<div class="row" style="margin-top:1rem"><button class="btn btn-bkash" type="button" data-action="open-bkash">${icon('wallet')} ${status === 'expired' ? 'Renew via bKash' : 'Submit bKash payment proof'}</button></div>` : ''}
+            ${status !== 'paid' ? `<div class="row" style="margin-top:1rem"><button class="btn btn-bkash" type="button" data-action="open-bkash">${icon('wallet')} Submit bKash payment proof</button></div>` : ''}
           </article>
 
           <article class="card" id="dash-courses">
@@ -135,9 +133,7 @@
     const hasGrant = Auth.hasPlaylistGrant(user, course.id);
     const msg = hasGrant && status === 'pending'
       ? `Your bKash payment for ${course.title} is still pending verification. Submit payment proof or wait for admin approval to unlock.`
-      : hasGrant && status === 'expired'
-        ? `Your access to ${course.title} has expired. Please renew via bKash (${money(s.courseFee)}) to unlock this course again.`
-        : `${course.title} is currently locked for your account. Pay the course fee (${money(s.courseFee)}) via bKash and submit your TrxID to unlock all videos in ${course.title}.`;
+      : `${course.title} is currently locked for your account. Pay the course fee (${money(s.courseFee)}) via bKash and submit your TrxID to unlock lifetime access to ${course.title}.`;
 
     openModal({
       kicker: 'Course locked',
@@ -536,7 +532,7 @@
               <div class="form-error" id="pw-error" hidden></div>
               <div class="form-actions"><button class="btn btn-primary" type="submit">${icon('key')} Update password</button></div>
             </form>
-            ${isAdmin ? '' : `<hr><dl class="kv"><dt>Payment</dt><dd>${statusBadge(status)}</dd><dt>TrxID</dt><dd class="mono">${esc(user.payment.trxId || '—')}</dd><dt>Valid until</dt><dd>${fmtDate(user.payment.validUntil)}</dd></dl>
+            ${isAdmin ? '' : `<hr><dl class="kv"><dt>Payment</dt><dd>${statusBadge(status)}</dd><dt>TrxID</dt><dd class="mono">${esc(user.payment.trxId || '—')}</dd></dl>
               <a class="btn btn-sm" href="#/dashboard">${icon('wallet')} Back to dashboard</a>`}
           </article>
         </div>

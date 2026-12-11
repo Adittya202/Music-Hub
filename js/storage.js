@@ -184,7 +184,6 @@
     bkashNumber: '01700-000000',
     bkashAccountType: 'Personal',
     courseFee: 2500,
-    accessDays: 30,
     paymentNote: 'Use "Send Money" and write your full name in the Reference field.',
     contactPhone: '01700-000000',
     contactEmail: 'hello@gitstrum.club',
@@ -231,7 +230,7 @@
       displayName: o.displayName || o.name || o.loginId,
       phone: o.phone || '',
       email: o.email || '',
-      payment: Object.assign({ status: 'pending', trxId: '', amount: 0, lastPaymentDate: '', validUntil: '' }, o.payment || {}),
+      payment: Object.assign({ status: 'pending', trxId: '', amount: 0, lastPaymentDate: '' }, o.payment || {}),
       permissions: { playlists: arr(o.permissions && o.permissions.playlists), videos: arr(o.permissions && o.permissions.videos) },
       progress: o.progress || {},
       createdAt: o.createdAt || nowISO(),
@@ -250,17 +249,12 @@
       }),
       makeUser({
         id: 'u_rahim', loginId: 'rahim', password: 'student123', name: 'Rahim Ahmed', displayName: 'Rahim', phone: '01712-345678',
-        payment: { status: 'paid', trxId: '9BX7K2LQ1A', amount: 2500, lastPaymentDate: todayISO(-5), validUntil: todayISO(25) },
+        payment: { status: 'paid', trxId: '9BX7K2LQ1A', amount: 2500, lastPaymentDate: todayISO(-5) },
         permissions: { playlists: ['pl_101'], videos: [] }
       }),
       makeUser({
         id: 'u_nadia', loginId: 'nadia', password: 'student123', name: 'Nadia Islam', displayName: 'Nadia', phone: '01922-334455',
         payment: { status: 'pending', trxId: '8CK3M9PZ7D', amount: 2500, lastPaymentDate: todayISO(-1) },
-        permissions: { playlists: ['pl_220'], videos: [] }
-      }),
-      makeUser({
-        id: 'u_tanvir', loginId: 'tanvir', password: 'student123', name: 'Tanvir Hasan', displayName: 'Tanvir', phone: '01555-667788',
-        payment: { status: 'paid', trxId: '7DM2Q8RT4B', amount: 2500, lastPaymentDate: todayISO(-40), validUntil: todayISO(-10) },
         permissions: { playlists: ['pl_220'], videos: [] }
       })
     ];
@@ -321,7 +315,9 @@
       u.name = u.name || u.loginId;
       u.displayName = u.displayName || u.name;
       u.phone = u.phone || ''; u.email = u.email || '';
-      u.payment = Object.assign({ status: 'pending', trxId: '', amount: 0, lastPaymentDate: '', validUntil: '' }, u.payment || {});
+      u.payment = Object.assign({ status: 'pending', trxId: '', amount: 0, lastPaymentDate: '' }, u.payment || {});
+      u.payment.status = u.payment.status === 'paid' ? 'paid' : 'pending';
+      delete u.payment.validUntil;
       u.permissions = {
         playlists: arr(u.permissions && u.permissions.playlists).filter(id => plIds.has(id)),
         videos: arr(u.permissions && u.permissions.videos).filter(id => vidIds.has(id))
@@ -407,7 +403,6 @@
       const next = Object.assign({}, s, patch);
       next.schoolName = String(next.schoolName || '').trim() || DEFAULT_SETTINGS.schoolName;
       next.courseFee = Math.max(0, Number(next.courseFee) || 0);
-      next.accessDays = Math.max(1, Math.round(Number(next.accessDays) || DEFAULT_SETTINGS.accessDays));
       if (patch.announcement) {
         next.announcement = Object.assign({}, s.announcement, patch.announcement);
         if (patch.announcement.text !== s.announcement.text || patch.announcement.enabled !== s.announcement.enabled) next.announcement.updatedAt = nowISO();
@@ -638,7 +633,7 @@
 
     approveRequest(reqId, opts) {
       const r = this.getRequest(reqId); need(r, 'Request not found.');
-      const payment = { status: 'paid', trxId: r.trxId, amount: r.amount, lastPaymentDate: todayISO(), validUntil: opts.validUntil || addDays(todayISO(), db.settings.accessDays) };
+      const payment = { status: 'paid', trxId: r.trxId, amount: r.amount, lastPaymentDate: todayISO() };
       let user, password = '';
       if (opts.mode === 'new') {
         password = opts.password || generatePassword(10);

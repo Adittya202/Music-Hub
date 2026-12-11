@@ -317,8 +317,7 @@
                 <option value="Agent" ${s.bkashAccountType === 'Agent' ? 'selected' : ''}>Agent</option>
               </select>
             </label>
-            <label class="field"><span>Course fee (৳)</span><input name="courseFee" type="number" min="0" step="1" value="${esc(s.courseFee)}"></label>
-            <label class="field"><span>Access days</span><input name="accessDays" type="number" min="1" step="1" value="${esc(s.accessDays)}"></label>
+            <label class="field full"><span>Course fee (৳)</span><input name="courseFee" type="number" min="0" step="1" value="${esc(s.courseFee)}"></label>
             <label class="field full"><span>Payment note</span><input name="paymentNote" type="text" value="${esc(s.paymentNote)}"></label>
           </fieldset>
 
@@ -349,7 +348,6 @@
               bkashNumber: d.bkashNumber,
               bkashAccountType: d.bkashAccountType,
               courseFee: Number(d.courseFee) || 0,
-              accessDays: Number(d.accessDays) || 30,
               paymentNote: d.paymentNote,
               announcement: { enabled: !!d.annEnabled, text: d.annText }
             });
@@ -370,7 +368,7 @@
     const isEdit = !!user;
     const s = Store.getSettings();
     const courses = Store.listPlaylists();
-    const pay = user ? user.payment : { status: 'paid', trxId: '', amount: s.courseFee, lastPaymentDate: Store.todayISO(), validUntil: Store.addDays(Store.todayISO(), s.accessDays) };
+    const pay = user ? user.payment : { status: 'paid', trxId: '', amount: s.courseFee, lastPaymentDate: Store.todayISO() };
 
     openModal({
       kicker: isEdit ? 'Edit student' : 'New student',
@@ -401,19 +399,15 @@
             <legend>Payment</legend>
             <label class="field"><span>Status</span>
               <select name="payStatus">
-                <option value="paid" ${pay.status === 'paid' ? 'selected' : ''}>Paid / Active</option>
-                <option value="pending" ${pay.status === 'pending' ? 'selected' : ''}>Pending Verification</option>
-                <option value="expired" ${pay.status === 'expired' ? 'selected' : ''}>Expired / Due</option>
+                <option value="paid" ${pay.status === 'paid' ? 'selected' : ''}>Paid / Lifetime Access</option>
+                <option value="pending" ${pay.status !== 'paid' ? 'selected' : ''}>Pending Verification</option>
               </select>
             </label>
             <label class="field"><span>bKash TrxID</span>
               <input name="trxId" type="text" value="${esc(pay.trxId || '')}" style="text-transform:uppercase;font-family:var(--mono)">
             </label>
-            <label class="field"><span>Amount (৳)</span>
+            <label class="field full"><span>Amount (৳)</span>
               <input name="amount" type="number" min="0" step="1" value="${esc(pay.amount || s.courseFee)}">
-            </label>
-            <label class="field"><span>Valid until</span>
-              <input name="validUntil" type="date" value="${esc(pay.validUntil || '')}">
             </label>
           </fieldset>
 
@@ -446,8 +440,7 @@
             status: d.payStatus,
             trxId: d.trxId,
             amount: Number(d.amount) || 0,
-            lastPaymentDate: user ? (user.payment.lastPaymentDate || Store.todayISO()) : Store.todayISO(),
-            validUntil: d.validUntil
+            lastPaymentDate: user ? (user.payment.lastPaymentDate || Store.todayISO()) : Store.todayISO()
           };
           try {
             if (isEdit) {
@@ -507,8 +500,8 @@
             <div class="callout warn" style="margin-bottom:1rem">
               ${icon('alert')}
               <div class="grow">
-                <p><strong>Payment is ${eff === 'expired' ? 'Expired / Due' : 'Pending Verification'}.</strong> Videos stay locked until payment is Paid / Active.</p>
-                <button class="btn btn-sm btn-ok" type="button" id="perm-mark-paid" style="margin-top:.5rem">${icon('check')} Mark Paid / Active (+${s.accessDays} days)</button>
+                <p><strong>Payment is Pending Verification.</strong> Videos stay locked until payment is approved.</p>
+                <button class="btn btn-sm btn-ok" type="button" id="perm-mark-paid" style="margin-top:.5rem">${icon('check')} Approve Lifetime Access</button>
               </div>
             </div>` : '';
 
@@ -561,11 +554,10 @@
               Store.updateUser(u.id, {
                 payment: {
                   status: 'paid',
-                  lastPaymentDate: u.payment.lastPaymentDate || Store.todayISO(),
-                  validUntil: Store.addDays(Store.todayISO(), s.accessDays)
+                  lastPaymentDate: u.payment.lastPaymentDate || Store.todayISO()
                 }
               });
-              toast('Payment marked Paid / Active.', 'success', 2000);
+              toast('Approved for lifetime access.', 'success', 2000);
               draw();
             };
           }
@@ -620,9 +612,8 @@
               <select name="userId">${students.map(u => `<option value="${esc(u.id)}" ${matched && matched.id === u.id ? 'selected' : ''}>${esc(u.name)} (${esc(u.loginId)})</option>`).join('')}</select>
             </label>
           </div>
-          <label class="field"><span>Valid until</span><input name="validUntil" type="date" value="${esc(Store.addDays(Store.todayISO(), s.accessDays))}"></label>
           <div class="field full">
-            <span class="field-label">Courses to unlock</span>
+            <span class="field-label">Courses to unlock (lifetime access)</span>
             <div class="check-list">${courses.map(p => `<label class="check-tile"><input type="checkbox" name="playlists[]" value="${esc(p.id)}" ${pre.has(p.id) ? 'checked' : ''}> ${esc(p.title)}</label>`).join('')}</div>
           </div>
           <div class="form-error full" id="app-err" hidden></div>
@@ -651,7 +642,7 @@
           try {
             const res = Store.approveRequest(reqId, {
               mode: d.mode, loginId: d.loginId, password: d.password, userId: d.userId,
-              validUntil: d.validUntil, playlists: d.playlists || []
+              playlists: d.playlists || []
             });
             const unlockedNames = (d.playlists || []).map(pid => (Store.getPlaylist(pid) || {}).title || pid).join(', ') || 'None';
             const smsText = res.password

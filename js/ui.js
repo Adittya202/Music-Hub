@@ -51,9 +51,8 @@
   }
 
   const STATUS = {
-    paid: { label: 'Paid / Active', cls: 'ok' },
-    pending: { label: 'Pending Verification', cls: 'warn' },
-    expired: { label: 'Expired / Due', cls: 'bad' }
+    paid: { label: 'Paid / Lifetime Access', cls: 'ok' },
+    pending: { label: 'Pending Verification', cls: 'warn' }
   };
   function statusBadge(status) { const s = STATUS[status] || STATUS.pending; return `<span class="badge badge-${s.cls}">${s.label}</span>`; }
 
@@ -299,7 +298,7 @@
     $$('[data-brand]').forEach(el => { el.innerHTML = brandMarkup(s.schoolName); });
     const bound = {
       schoolName: s.schoolName, tagline: s.tagline, heroTitle: s.heroTitle, heroSubtitle: s.heroSubtitle,
-      bkashNumber: s.bkashNumber, courseFee: money(s.courseFee), accessDays: s.accessDays,
+      bkashNumber: s.bkashNumber, courseFee: money(s.courseFee),
       contactPhone: s.contactPhone, contactEmail: s.contactEmail
     };
     $$('[data-setting]').forEach(el => { const k = el.dataset.setting; if (k in bound) el.textContent = bound[k]; });
@@ -761,7 +760,7 @@
       </form>`;
 
     openModal({
-      kicker: student ? 'Renew or add lessons' : 'Manual bKash enrollment',
+      kicker: student ? 'Unlock another course' : 'Manual bKash enrollment',
       title: `Pay ${s.schoolName} with bKash`, size: 'lg', body,
       onMount: (el, api) => {
         el.querySelector('[data-copy-number]').addEventListener('click', () => copyText(s.bkashNumber));
@@ -815,7 +814,7 @@
           <button class="btn btn-primary btn-block" type="submit">${icon('key')} Log in</button>
           <p class="small muted" style="text-align:center;margin:0">New student? <button class="link-btn" type="button" data-to-bkash>Enroll with bKash</button> to get your Login ID.</p>
         </form>
-        ${showDemo ? `<details class="demo-hint"><summary>Demo accounts</summary><p class="muted">Admin: <code>admin</code> / <code>admin123</code><br>Student (active): <code>rahim</code> / <code>student123</code><br>Student (pending): <code>nadia</code> / <code>student123</code><br>Student (expired): <code>tanvir</code> / <code>student123</code></p><p class="faint small">This hint disappears once the admin password is changed.</p></details>` : ''}`,
+        ${showDemo ? `<details class="demo-hint"><summary>Demo accounts</summary><p class="muted">Admin: <code>admin</code> / <code>admin123</code><br>Student (active): <code>rahim</code> / <code>student123</code><br>Student (pending): <code>nadia</code> / <code>student123</code></p><p class="faint small">This hint disappears once the admin password is changed.</p></details>` : ''}`,
       onMount: (el, api) => {
         const form = el.querySelector('#login-form');
         const pw = form.elements.password;
