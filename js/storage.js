@@ -497,6 +497,13 @@
       [p.videoIds[i], p.videoIds[j]] = [p.videoIds[j], p.videoIds[i]];
       commit('video');
     },
+    reorderVideo(playlistId, fromIdx, toIdx) {
+      const p = findPlaylist(playlistId);
+      if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= p.videoIds.length || toIdx >= p.videoIds.length) return;
+      const [moved] = p.videoIds.splice(fromIdx, 1);
+      p.videoIds.splice(toIdx, 0, moved);
+      commit('video');
+    },
 
     /* ---------- Users ---------- */
     listUsers(role) { return role ? db.users.filter(u => u.role === role) : db.users; },

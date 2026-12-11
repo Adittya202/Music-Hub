@@ -333,6 +333,14 @@ legend { padding: 0 .4rem; color: var(--amber); font-weight: 700; font-size: .85
 .course-card.is-locked-card { opacity: .88; border-color: rgba(255, 214, 160, .14); }
 .course-card.is-locked-card:hover { transform: translateY(-2px); border-color: rgba(226, 19, 110, .45); }
 .course-card.is-locked-card .course-cover { filter: saturate(.45) brightness(.85); }
+.course-card.is-selected-card { border-color: var(--amber); box-shadow: var(--glow); }
+.home-playlist-panel { margin-top: 1.8rem; }
+.drag-handle { display: inline-flex; align-items: center; gap: .35rem; cursor: grab; user-select: none; color: var(--muted); font-weight: 700; }
+.drag-handle:active { cursor: grabbing; }
+.drag-dots { letter-spacing: -.15em; color: var(--faint); font-size: 1rem; }
+tr[draggable="true"] { cursor: grab; }
+tr.dragging { opacity: .4; }
+tr.drag-over td { border-top: 2px solid var(--amber); background: rgba(242, 165, 65, .09); }
 .dash-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.25rem; }
 @media (max-width: 960px) { .dash-grid-3 { grid-template-columns: 1fr; } }
 .playlist-row-active td { background: rgba(242, 165, 65, .09) !important; }

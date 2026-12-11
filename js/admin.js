@@ -1,14 +1,13 @@
 /* ==========================================================================
    gitStrum club — js/admin.js
    --------------------------------------------------------------------------
-   SIMPLIFIED ADMIN PANEL (6 tabs):
-     - overview  : key metrics, pending bKash requests, local upload info
-     - playlists : the 2 courses (gitStrum101 & gitStrum220) + local video upload
-                   (ONLY title + upload video from computer — no URL fields)
-     - students  : create/edit/delete students + per-course/video permissions
-     - requests  : review manual bKash payment proofs & approve/reject
-     - settings  : school branding, landing copy, bKash info & announcement
-     - backup    : storage meter, JSON export/import & seed reset
+   SIMPLE SINGLE-PAGE ADMIN PANEL:
+     - Header actions : Site Settings (modal) + Export JSON
+     - Section 1      : bKash Payment Requests (approve / reject / delete)
+     - Section 2      : Enrolled Students & Courses (name, enrolled courses,
+                        payment status, Permissions toggle, Edit, Add, Delete)
+     - Exports Admin.openVideoModal for uploading/editing videos directly
+       inside the gitStrum101 & gitStrum220 playlists on the Home page.
    ========================================================================== */
 (function (global) {
   'use strict';
@@ -16,104 +15,141 @@
   const {
     $, $$, esc, icon, illus, fmtDate, fmtDateTime, money, fmtBytes,
     statusBadge, readForm, copyText, downloadFile, toast, openModal, confirm,
-    playerHTML, wirePlayer, mountBlobPlayer, revokePlayerBlob, navigate
+    playerHTML, wirePlayer
   } = UI;
 
-  const TABS = [
-    { id: 'overview', label: 'Overview', ico: 'grid' },
-    { id: 'playlists', label: 'Courses & Videos', ico: 'film' },
-    { id: 'students', label: 'Students', ico: 'users' },
-    { id: 'requests', label: 'bKash Requests', ico: 'wallet' },
-    { id: 'settings', label: 'Site Settings', ico: 'sliders' },
-    { id: 'backup', label: 'Backup & Restore', ico: 'database' }
-  ];
-
   const state = {
-    tab: 'overview',
-    stuQuery: '',
-    stuStatus: 'all',
     reqFilter: 'new'
   };
 
-  function parseTab(path) {
-    const seg = String(path || '').replace(/^\/admin\/?/, '').split('/')[0];
-    return TABS.some(t => t.id === seg) ? seg : 'overview';
-  }
-
   /* ------------------------------------------------------------------ *
-   * Main render + delegated event wiring
+   * Single Overview Page
    * ------------------------------------------------------------------ */
-  function render(path, opts) {
-    opts = opts || {};
+  function render() {
     const root = $('#view-admin');
     if (!root.dataset.bound) {
       bindAdminEvents(root);
       root.dataset.bound = '1';
     }
 
-    const tab = parseTab(path);
-    const sameTab = tab === state.tab;
-    state.tab = tab;
-
-    if (opts.soft && sameTab && tab === 'settings') {
-      const form = $('#settings-form', root);
-      if (form && form.contains(document.activeElement)) {
-        renderTabs(tab);
-        return;
-      }
-    }
-
-    if (opts.soft && sameTab && tab === 'students') {
-      const activeId = document.activeElement && document.activeElement.id;
-      if (activeId === 'stu-search' && $('#stu-list', root)) {
-        renderTabs(tab);
-        $('#stu-list', root).innerHTML = studentsTableHTML();
-        return;
-      }
-    }
-
     const s = Store.getSettings();
+    const newReqs = Store.listRequests('new');
+    const allReqs = Store.listRequests('all');
+    const visibleReqs = state.reqFilter === 'new' ? newReqs : allReqs;
+    const students = Store.listUsers('student');
+
+    const reqRows = visibleReqs.map(r => {
+      const badgeCls = r.status === 'approved' ? 'ok' : r.status === 'rejected' ? 'bad' : 'warn';
+      const badgeLbl = r.status === 'approved' ? 'Approved' : r.status === 'rejected' ? 'Rejected' : 'Pending';
+      const courses = r.requestedPlaylists.map(pid => {
+        const p = Store.getPlaylist(pid);
+        return p ? p.title : pid;
+      }).join(', ') || '—';
+
+      return `
+        <tr>
+          <td data-label="Applicant">
+            <strong>${esc(r.name)}</strong>
+            <small>${esc(r.phone)} · ${esc(r.ref)} · ${fmtDateTime(r.createdAt)}</small>
+          </td>
+          <td data-label="Course"><strong>${esc(courses)}</strong></td>
+          <td data-label="bKash Proof">
+            <span class="row">
+              <code class="mono">${esc(r.trxId)}</code>
+              <button class="icon-btn sm" type="button" title="Copy TrxID" data-adm="copy-trx" data-val="${esc(r.trxId)}">${icon('copy')}</button>
+            </span>
+            <small>${money(r.amount)} from ${esc(r.senderNumber)}</small>
+          </td>
+          <td data-label="Status"><span class="badge badge-${badgeCls}">${badgeLbl}</span></td>
+          <td class="actions">
+            ${r.status === 'new' ? `
+              <button class="btn btn-sm btn-ok" type="button" data-adm="approve-req" data-id="${esc(r.id)}">${icon('check')} Approve</button>
+              <button class="btn btn-sm btn-danger" type="button" data-adm="reject-req" data-id="${esc(r.id)}">${icon('x')}</button>
+            ` : `
+              <button class="icon-btn sm danger" type="button" title="Delete request" data-adm="del-req" data-id="${esc(r.id)}">${icon('trash')}</button>
+            `}
+          </td>
+        </tr>`;
+    }).join('');
+
+    const stuRows = students.map(u => {
+      const eff = Auth.paymentStatus(u);
+      const enrolled = u.permissions.playlists.map(pid => {
+        const p = Store.getPlaylist(pid);
+        return p ? p.title : pid;
+      });
+      return `
+        <tr>
+          <td data-label="Student">
+            <strong>${esc(u.name)}</strong>
+            <small>ID <code>${esc(u.loginId)}</code>${u.phone ? ` · ${esc(u.phone)}` : ''}</small>
+          </td>
+          <td data-label="Enrolled Courses">
+            ${enrolled.length
+              ? enrolled.map(c => `<span class="badge badge-amber no-dot">${esc(c)}</span>`).join(' ')
+              : '<span class="muted small">None</span>'}
+          </td>
+          <td data-label="Payment">
+            ${statusBadge(eff)}
+            ${u.payment.trxId ? `<small class="mono">${esc(u.payment.trxId)}</small>` : ''}
+          </td>
+          <td class="actions">
+            <button class="btn btn-sm btn-primary" type="button" data-adm="perms-student" data-id="${esc(u.id)}">${icon('shield')} Access</button>
+            <button class="icon-btn sm" type="button" title="Edit student" data-adm="edit-student" data-id="${esc(u.id)}">${icon('edit')}</button>
+            <button class="icon-btn sm danger" type="button" title="Delete student" data-adm="del-student" data-id="${esc(u.id)}">${icon('trash')}</button>
+          </td>
+        </tr>`;
+    }).join('');
+
     root.innerHTML = `
       <div class="page container">
         <header class="page-head">
           <div>
             <p class="kicker">Admin panel</p>
-            <h1>${esc(s.schoolName)} Studio Control</h1>
-            <p class="muted">Upload videos to gitStrum101 &amp; gitStrum220, manage students, permissions and bKash payments.</p>
+            <h1>${esc(s.schoolName)} Overview</h1>
+            <p class="muted">Review bKash requests, manage enrolled students &amp; courses, or open <strong>Home</strong> to upload and arrange course videos.</p>
           </div>
           <div class="row">
-            <button class="btn btn-sm btn-primary" type="button" data-adm="new-video">${icon('upload')} Upload video</button>
-            <button class="btn btn-sm" type="button" data-adm="new-student">${icon('plus')} Student</button>
-            <button class="btn btn-sm" type="button" data-adm="export">${icon('download')} Export JSON</button>
+            <button class="btn btn-sm" type="button" data-adm="site-settings">${icon('sliders')} Site settings</button>
+            <button class="btn btn-sm btn-primary" type="button" data-adm="export">${icon('download')} Export JSON</button>
           </div>
         </header>
-        <nav class="admin-tabs" id="admin-tabs" aria-label="Admin sections"></nav>
-        <div id="admin-panel"></div>
+
+        <div class="stack" style="display:grid;gap:1.25rem">
+          <!-- bKash Payment Requests -->
+          <article class="card">
+            <div class="row-between" style="margin-bottom:.9rem">
+              <h3 style="margin:0">${icon('wallet')} bKash Payment Requests ${newReqs.length ? `<span class="count">${newReqs.length}</span>` : ''}</h3>
+              <div class="row">
+                <button class="chip${state.reqFilter === 'new' ? ' active' : ''}" type="button" data-adm="req-filter" data-filter="new">Pending (${newReqs.length})</button>
+                <button class="chip${state.reqFilter === 'all' ? ' active' : ''}" type="button" data-adm="req-filter" data-filter="all">All (${allReqs.length})</button>
+              </div>
+            </div>
+            ${visibleReqs.length ? `
+              <div class="table-wrap">
+                <table class="table stack-sm">
+                  <thead><tr><th>Applicant</th><th>Course</th><th>bKash TrxID</th><th>Status</th><th style="text-align:right">Actions</th></tr></thead>
+                  <tbody>${reqRows}</tbody>
+                </table>
+              </div>` : `<div class="empty">${icon('check')}<p>No ${state.reqFilter === 'new' ? 'pending ' : ''}bKash payment requests.</p></div>`}
+          </article>
+
+          <!-- Enrolled Students & Courses -->
+          <article class="card">
+            <div class="row-between" style="margin-bottom:.9rem">
+              <h3 style="margin:0">${icon('users')} Enrolled Students (${students.length})</h3>
+              <button class="btn btn-sm btn-primary" type="button" data-adm="new-student">${icon('plus')} Add student</button>
+            </div>
+            ${students.length ? `
+              <div class="table-wrap">
+                <table class="table stack-sm">
+                  <thead><tr><th>Student</th><th>Enrolled courses</th><th>Payment status</th><th style="text-align:right">Actions</th></tr></thead>
+                  <tbody>${stuRows}</tbody>
+                </table>
+              </div>` : `<div class="empty">${icon('users')}<p>No students enrolled yet.</p></div>`}
+          </article>
+        </div>
       </div>`;
-
-    renderTabs(tab);
-    renderPanel(tab);
-  }
-
-  function renderTabs(activeTab) {
-    const nav = $('#admin-tabs');
-    if (!nav) return;
-    const newReqs = Store.listRequests('new').length;
-    nav.innerHTML = TABS.map(t => {
-      const badge = t.id === 'requests' && newReqs > 0 ? `<span class="count">${newReqs}</span>` : '';
-      return `<a class="admin-tab${t.id === activeTab ? ' active' : ''}" href="#/admin/${t.id}">${icon(t.ico)} ${esc(t.label)}${badge}</a>`;
-    }).join('');
-  }
-
-  function renderPanel(tab) {
-    const panel = $('#admin-panel');
-    if (!panel) return;
-    if (tab === 'overview') panel.innerHTML = overviewHTML();
-    else if (tab === 'playlists') panel.innerHTML = coursesTabHTML();
-    else if (tab === 'students') panel.innerHTML = studentsTabHTML();
-    else if (tab === 'requests') panel.innerHTML = requestsTabHTML();
-    else if (tab === 'settings') panel.innerHTML = settingsTabHTML();
-    else if (tab === 'backup') panel.innerHTML = backupTabHTML();
   }
 
   function bindAdminEvents(root) {
@@ -124,16 +160,19 @@
       const id = btn.dataset.id;
 
       try {
-        if (act === 'new-video') openVideoModal(null, btn.dataset.pl);
-        else if (act === 'edit-video') openVideoModal(Store.getVideo(id));
-        else if (act === 'preview-video') openPreviewModal(Store.getVideo(id));
-        else if (act === 'del-video') {
-          const v = Store.getVideo(id);
-          if (!v) return;
-          const ok = await confirm(`Delete "${v.title}" and remove its uploaded video file?`, { title: 'Delete video', danger: true, okText: 'Delete' });
-          if (ok) { Store.deleteVideo(id); toast('Video deleted.', 'info'); }
-        } else if (act === 'move-v-up') Store.moveVideo(id, -1);
-        else if (act === 'move-v-down') Store.moveVideo(id, 1);
+        if (act === 'site-settings') openSiteSettingsModal();
+        else if (act === 'export') {
+          downloadFile(`gitstrum-club-backup-${Store.todayISO()}.json`, Store.exportJSON());
+          toast('JSON backup downloaded.', 'success');
+        } else if (act === 'req-filter') {
+          state.reqFilter = btn.dataset.filter || 'new';
+          render();
+        } else if (act === 'approve-req') openApproveModal(id);
+        else if (act === 'reject-req') openRejectModal(id);
+        else if (act === 'del-req') {
+          const ok = await confirm('Delete this payment request record?', { title: 'Delete request', danger: true, okText: 'Delete' });
+          if (ok) { Store.deleteRequest(id); toast('Request deleted.', 'info'); }
+        } else if (act === 'copy-trx') copyText(btn.dataset.val || '');
 
         else if (act === 'new-student') openStudentModal();
         else if (act === 'edit-student') openStudentModal(Store.getUser(id));
@@ -141,209 +180,19 @@
         else if (act === 'del-student') {
           const u = Store.getUser(id);
           if (!u) return;
-          const ok = await confirm(`Delete student "${u.name}" (${u.loginId})? Their login and permission record will be removed.`, { title: 'Delete student', danger: true, okText: 'Delete' });
+          const ok = await confirm(`Delete student "${u.name}" (${u.loginId})?`, { title: 'Delete student', danger: true, okText: 'Delete' });
           if (ok) { Store.deleteUser(id); toast('Student deleted.', 'info'); }
-        }
-
-        else if (act === 'req-filter') {
-          state.reqFilter = btn.dataset.filter || 'new';
-          renderPanel('requests');
-        } else if (act === 'approve-req') openApproveModal(id);
-        else if (act === 'reject-req') openRejectModal(id);
-        else if (act === 'reopen-req') { Store.updateRequest(id, { status: 'new' }); toast('Request moved back to New.', 'info'); }
-        else if (act === 'del-req') {
-          const ok = await confirm('Delete this payment request record?', { title: 'Delete request', danger: true, okText: 'Delete' });
-          if (ok) { Store.deleteRequest(id); toast('Request deleted.', 'info'); }
-        } else if (act === 'copy-trx') copyText(btn.dataset.val || '');
-
-        else if (act === 'export') {
-          downloadFile(`gitstrum-club-backup-${Store.todayISO()}.json`, Store.exportJSON());
-          toast('JSON backup downloaded.', 'success');
-        } else if (act === 'import-json') {
-          const input = $('#backup-file', root);
-          const file = input && input.files && input.files[0];
-          if (!file) { toast('Choose a .json backup file first.', 'warn'); return; }
-          const ok = await confirm('Restoring a backup replaces all current users, video list metadata, requests and settings. Continue?', { title: 'Restore from backup', danger: true, okText: 'Restore' });
-          if (!ok) return;
-          const text = await file.text();
-          const summary = Store.importJSON(text);
-          toast(`Restored ${summary.users} users and ${summary.videos} video records.`, 'success', 4500);
-          if (!Auth.currentUser()) navigate('/');
-        } else if (act === 'reset-seed') {
-          const ok = await confirm('Reset all data (and clear uploaded videos) back to the default gitStrum101 & gitStrum220 setup?', { title: 'Reset to seed data', danger: true, okText: 'Reset everything' });
-          if (!ok) return;
-          Store.resetToSeed();
-          toast('Database reset to defaults.', 'info');
-          if (!Auth.currentUser()) navigate('/');
         }
       } catch (err) {
         toast(err.message || 'Action failed.', 'error');
       }
     });
-
-    root.addEventListener('input', e => {
-      if (e.target.id === 'stu-search') {
-        state.stuQuery = e.target.value;
-        const list = $('#stu-list', root);
-        if (list) list.innerHTML = studentsTableHTML();
-      }
-    });
-
-    root.addEventListener('change', e => {
-      if (e.target.id === 'stu-status-filter') {
-        state.stuStatus = e.target.value;
-        const list = $('#stu-list', root);
-        if (list) list.innerHTML = studentsTableHTML();
-      }
-    });
-
-    root.addEventListener('submit', e => {
-      if (e.target.id !== 'settings-form') return;
-      e.preventDefault();
-      const d = readForm(e.target);
-      try {
-        Store.updateSettings({
-          schoolName: d.schoolName,
-          tagline: d.tagline,
-          heroTitle: d.heroTitle,
-          heroSubtitle: d.heroSubtitle,
-          contactPhone: d.contactPhone,
-          contactEmail: d.contactEmail,
-          bkashNumber: d.bkashNumber,
-          bkashAccountType: d.bkashAccountType,
-          courseFee: Number(d.courseFee) || 0,
-          accessDays: Number(d.accessDays) || 30,
-          paymentNote: d.paymentNote,
-          announcement: {
-            enabled: !!d.annEnabled,
-            popup: !!d.annPopup,
-            text: d.annText
-          }
-        });
-        toast('Site settings saved.', 'success');
-      } catch (err) {
-        toast(err.message || 'Could not save settings.', 'error');
-      }
-    });
   }
 
   /* ------------------------------------------------------------------ *
-   * Tab 1: Overview
+   * Local Video Upload Modal (used directly inside Home course playlists)
+   * ONLY Course, Video Title, and Upload Video from Computer
    * ------------------------------------------------------------------ */
-  function overviewHTML() {
-    const students = Store.listUsers('student');
-    const activeStudents = students.filter(u => Auth.isPaymentActive(u)).length;
-    const playlists = Store.listPlaylists();
-    const videos = Store.listVideos();
-    const pendingReqs = Store.listRequests('new');
-
-    const reqRows = pendingReqs.slice(0, 5).map(r => `
-      <li>
-        <div>
-          <strong>${esc(r.name)}</strong> <span class="badge badge-amber no-dot">${esc(r.ref)}</span>
-          <small class="muted" style="display:block">TrxID <code>${esc(r.trxId)}</code> · ${money(r.amount)} · ${fmtDateTime(r.createdAt)}</small>
-        </div>
-        <div class="row">
-          <button class="btn btn-sm btn-ok" type="button" data-adm="approve-req" data-id="${esc(r.id)}">${icon('check')} Approve</button>
-          <button class="btn btn-sm btn-danger" type="button" data-adm="reject-req" data-id="${esc(r.id)}">${icon('x')}</button>
-        </div>
-      </li>`).join('');
-
-    return `
-      <div class="stats">
-        <article class="card stat">
-          <div class="stat-l">${icon('users')} Students</div>
-          <div class="stat-n">${students.length}</div>
-          <div class="small muted">${activeStudents} paid &amp; active</div>
-        </article>
-        <article class="card stat">
-          <div class="stat-l">${icon('film')} Courses &amp; Videos</div>
-          <div class="stat-n">${playlists.length} <span class="muted small" style="font-weight:500">/ ${videos.length} uploaded</span></div>
-          <div class="small muted">gitStrum101 &amp; gitStrum220</div>
-        </article>
-        <article class="card stat">
-          <div class="stat-l">${icon('wallet')} Pending bKash</div>
-          <div class="stat-n">${pendingReqs.length}</div>
-          <div class="small muted">${Store.listRequests('approved').length} approved total</div>
-        </article>
-        <article class="card stat">
-          <div class="stat-l">${icon('database')} Metadata Storage</div>
-          <div class="stat-n">${fmtBytes(Store.byteSize())}</div>
-          <div class="small muted">Videos stored in IndexedDB</div>
-        </article>
-      </div>
-
-      <div class="grid-2">
-        <article class="card">
-          <div class="row-between" style="margin-bottom:.8rem">
-            <h3 style="margin:0">${icon('wallet')} Pending bKash verification</h3>
-            <a class="btn btn-sm" href="#/admin/requests">View all</a>
-          </div>
-          ${reqRows ? `<ul class="list-plain">${reqRows}</ul>` : `<div class="empty">${icon('check')}<p>All caught up — no pending bKash requests.</p></div>`}
-        </article>
-
-        <article class="card guide">
-          <h3>${icon('upload')} Uploading course videos</h3>
-          <p class="muted small">gitStrum club has 2 focused courses: <strong>gitStrum101</strong> and <strong>gitStrum220</strong>.</p>
-          <ul>
-            <li>Go to <strong>Courses &amp; Videos</strong> and click <strong>Upload video</strong> on either course.</li>
-            <li>Enter a <strong>Video Title</strong> and pick the video file directly from your computer (MP4 or WebM).</li>
-            <li>Uploaded videos are stored in browser <strong>IndexedDB</strong> (designed for large files up to ~1 GB), while accounts and permissions stay lightweight in <code>localStorage</code>.</li>
-            <li>Use <strong>Students → Permissions</strong> to unlock <strong>gitStrum101</strong>, <strong>gitStrum220</strong>, or individual videos per student.</li>
-          </ul>
-        </article>
-      </div>`;
-  }
-
-  /* ------------------------------------------------------------------ *
-   * Tab 2: Courses & Videos (ONLY gitStrum101 & gitStrum220, local upload)
-   * ------------------------------------------------------------------ */
-  function coursesTabHTML() {
-    const courses = Store.listPlaylists();
-    return courses.map(p => {
-      const videos = Store.listVideos(p.id);
-      const rows = videos.map((v, vIdx) => `
-        <tr>
-          <td data-label="#" style="width:42px">${vIdx + 1}</td>
-          <td data-label="Title"><strong>${esc(v.title)}</strong></td>
-          <td data-label="Uploaded file">
-            <span class="badge badge-muted no-dot">${esc(fmtBytes(v.fileSize || 0))}</span>
-            <small>${esc(v.fileName || 'Local video')}</small>
-          </td>
-          <td class="actions">
-            <button class="icon-btn sm" type="button" title="Move up" data-adm="move-v-up" data-id="${esc(v.id)}" ${vIdx === 0 ? 'disabled' : ''}>${icon('up')}</button>
-            <button class="icon-btn sm" type="button" title="Move down" data-adm="move-v-down" data-id="${esc(v.id)}" ${vIdx === videos.length - 1 ? 'disabled' : ''}>${icon('down')}</button>
-            <button class="icon-btn sm" type="button" title="Play video" data-adm="preview-video" data-id="${esc(v.id)}">${icon('play')}</button>
-            <button class="icon-btn sm" type="button" title="Edit video" data-adm="edit-video" data-id="${esc(v.id)}">${icon('edit')}</button>
-            <button class="icon-btn sm danger" type="button" title="Delete video" data-adm="del-video" data-id="${esc(v.id)}">${icon('trash')}</button>
-          </td>
-        </tr>`).join('');
-
-      return `
-        <article class="card pl-admin">
-          <header class="pl-admin-head">
-            <span class="mini-cover">${illus(p.cover)}</span>
-            <div class="grow">
-              <div class="row">
-                <h3>${esc(p.title)}</h3>
-                <span class="badge badge-amber no-dot">${esc(p.level)}</span>
-              </div>
-              <p class="small muted" style="margin:0">${videos.length} video${videos.length === 1 ? '' : 's'} uploaded — ${esc(p.description)}</p>
-            </div>
-            <button class="btn btn-sm btn-primary" type="button" data-adm="new-video" data-pl="${esc(p.id)}">${icon('upload')} Upload video</button>
-          </header>
-          ${videos.length ? `
-            <div class="table-wrap">
-              <table class="table stack-sm">
-                <thead><tr><th>#</th><th>Video title</th><th>Uploaded file</th><th style="text-align:right">Actions</th></tr></thead>
-                <tbody>${rows}</tbody>
-              </table>
-            </div>` : `<div class="empty">${icon('upload')}<p>No videos uploaded to <strong>${esc(p.title)}</strong> yet. Click <strong>Upload video</strong> above to add one from your computer.</p></div>`}
-        </article>`;
-    }).join('');
-  }
-
-  /** Simplified Upload/Edit Video modal: ONLY Course, Title, and Local Video Upload. */
   function openVideoModal(video, defaultPlaylistId) {
     const isEdit = !!video;
     const courses = Store.listPlaylists();
@@ -436,112 +285,87 @@
     });
   }
 
-  function openPreviewModal(video) {
-    if (!video) return;
-    const pl = Store.getPlaylist(video.playlistId);
-    let slotEl = null;
+  /* ------------------------------------------------------------------ *
+   * Site Settings Modal
+   * ------------------------------------------------------------------ */
+  function openSiteSettingsModal() {
+    const s = Store.getSettings();
+    const a = s.announcement || {};
     openModal({
-      kicker: pl ? pl.title : 'Video preview',
-      title: video.title,
+      kicker: 'Configuration',
+      title: 'Site Settings',
       size: 'lg',
-      onClose: () => { if (slotEl) revokePlayerBlob(slotEl); },
       body: `
-        <div id="adm-preview-slot"></div>
-        <div class="row-between muted small" style="margin-top:.8rem">
-          <span>File: <strong>${esc(video.fileName || 'Local video')}</strong></span>
-          <span>${fmtBytes(video.fileSize || 0)}</span>
-        </div>
-        <div class="modal-actions"><button class="btn btn-primary" type="button" data-close>Close</button></div>`,
+        <form id="settings-form" class="settings-grid" novalidate>
+          <fieldset class="form-grid">
+            <legend>Branding &amp; Home copy</legend>
+            <label class="field"><span>School name</span><input name="schoolName" type="text" required value="${esc(s.schoolName)}"></label>
+            <label class="field"><span>Tagline</span><input name="tagline" type="text" value="${esc(s.tagline)}"></label>
+            <label class="field full"><span>Hero headline</span><input name="heroTitle" type="text" value="${esc(s.heroTitle)}"></label>
+            <label class="field full"><span>Hero subtitle</span><textarea name="heroSubtitle" rows="2">${esc(s.heroSubtitle)}</textarea></label>
+            <label class="field"><span>Contact phone</span><input name="contactPhone" type="tel" value="${esc(s.contactPhone)}"></label>
+            <label class="field"><span>Contact email</span><input name="contactEmail" type="email" value="${esc(s.contactEmail)}"></label>
+          </fieldset>
+
+          <fieldset class="form-grid">
+            <legend>bKash Payment</legend>
+            <label class="field"><span>bKash number</span><input name="bkashNumber" type="text" value="${esc(s.bkashNumber)}"></label>
+            <label class="field"><span>Account type</span>
+              <select name="bkashAccountType">
+                <option value="Personal" ${s.bkashAccountType === 'Personal' ? 'selected' : ''}>Personal (Send Money)</option>
+                <option value="Merchant" ${s.bkashAccountType === 'Merchant' ? 'selected' : ''}>Merchant (Payment)</option>
+                <option value="Agent" ${s.bkashAccountType === 'Agent' ? 'selected' : ''}>Agent</option>
+              </select>
+            </label>
+            <label class="field"><span>Course fee (৳)</span><input name="courseFee" type="number" min="0" step="1" value="${esc(s.courseFee)}"></label>
+            <label class="field"><span>Access days</span><input name="accessDays" type="number" min="1" step="1" value="${esc(s.accessDays)}"></label>
+            <label class="field full"><span>Payment note</span><input name="paymentNote" type="text" value="${esc(s.paymentNote)}"></label>
+          </fieldset>
+
+          <fieldset class="form-grid">
+            <legend>Announcement banner</legend>
+            <label class="check full"><input type="checkbox" name="annEnabled" ${a.enabled ? 'checked' : ''}> <span>Show announcement banner at top of site</span></label>
+            <label class="field full"><span>Announcement text</span><textarea name="annText" rows="2">${esc(a.text || '')}</textarea></label>
+          </fieldset>
+
+          <div class="modal-actions">
+            <button class="btn btn-ghost" type="button" data-close>Cancel</button>
+            <button class="btn btn-primary" type="submit">${icon('check')} Save settings</button>
+          </div>
+        </form>`,
       onMount: (el, api) => {
-        slotEl = $('#adm-preview-slot', el);
-        mountBlobPlayer(slotEl, video.fileId, video.title);
         el.querySelector('[data-close]').onclick = () => api.close();
+        $('#settings-form', el).addEventListener('submit', e => {
+          e.preventDefault();
+          const d = readForm(e.target);
+          try {
+            Store.updateSettings({
+              schoolName: d.schoolName,
+              tagline: d.tagline,
+              heroTitle: d.heroTitle,
+              heroSubtitle: d.heroSubtitle,
+              contactPhone: d.contactPhone,
+              contactEmail: d.contactEmail,
+              bkashNumber: d.bkashNumber,
+              bkashAccountType: d.bkashAccountType,
+              courseFee: Number(d.courseFee) || 0,
+              accessDays: Number(d.accessDays) || 30,
+              paymentNote: d.paymentNote,
+              announcement: { enabled: !!d.annEnabled, text: d.annText }
+            });
+            toast('Site settings saved.', 'success');
+            api.close();
+          } catch (ex) {
+            toast(ex.message || 'Could not save settings.', 'error');
+          }
+        });
       }
     });
   }
 
   /* ------------------------------------------------------------------ *
-   * Tab 3: Students & Permissions
+   * Student Add / Edit, Permissions & bKash Approval Modals
    * ------------------------------------------------------------------ */
-  function studentsTabHTML() {
-    return `
-      <div class="toolbar">
-        <div class="search">
-          ${icon('search')}
-          <input id="stu-search" type="search" placeholder="Search name, Login ID, phone, TrxID…" value="${esc(state.stuQuery)}">
-        </div>
-        <select id="stu-status-filter" aria-label="Filter by payment status">
-          <option value="all" ${state.stuStatus === 'all' ? 'selected' : ''}>All statuses</option>
-          <option value="paid" ${state.stuStatus === 'paid' ? 'selected' : ''}>Paid / Active</option>
-          <option value="pending" ${state.stuStatus === 'pending' ? 'selected' : ''}>Pending Verification</option>
-          <option value="expired" ${state.stuStatus === 'expired' ? 'selected' : ''}>Expired / Due</option>
-        </select>
-        <div class="spacer"></div>
-        <button class="btn btn-primary" type="button" data-adm="new-student">${icon('plus')} New student</button>
-      </div>
-      <div id="stu-list">${studentsTableHTML()}</div>`;
-  }
-
-  function studentsTableHTML() {
-    const q = state.stuQuery.trim().toLowerCase();
-    const filter = state.stuStatus;
-    const playlists = Store.listPlaylists();
-
-    const students = Store.listUsers('student').filter(u => {
-      const eff = Auth.paymentStatus(u);
-      if (filter !== 'all' && eff !== filter) return false;
-      if (!q) return true;
-      return [u.name, u.displayName, u.loginId, u.phone, u.email, u.payment && u.payment.trxId]
-        .some(val => String(val || '').toLowerCase().includes(q));
-    });
-
-    if (!students.length) {
-      return `<div class="empty">${icon('users')}<p>No matching student accounts.</p></div>`;
-    }
-
-    const rows = students.map(u => {
-      const eff = Auth.paymentStatus(u);
-      const grantedCourses = u.permissions.playlists.map(pid => {
-        const p = Store.getPlaylist(pid);
-        return p ? p.title : pid;
-      });
-      const vidCount = playlists.reduce((acc, p) => acc + Auth.accessibleVideos(u, p).length, 0);
-      const accessLine = grantedCourses.length ? grantedCourses.join(', ') : 'No full course';
-      const subLine = eff === 'paid'
-        ? `${vidCount} video${vidCount === 1 ? '' : 's'} active`
-        : 'Waiting payment verification';
-
-      return `
-        <tr>
-          <td data-label="Student">
-            <strong>${esc(u.name)}</strong>
-            <small>ID <code>${esc(u.loginId)}</code>${u.phone ? ` · ${esc(u.phone)}` : ''}</small>
-          </td>
-          <td data-label="Payment">
-            ${statusBadge(eff)}
-            <small>${u.payment.trxId ? `TrxID <code>${esc(u.payment.trxId)}</code>` : 'No TrxID'}${u.payment.validUntil ? ` · until ${fmtDate(u.payment.validUntil)}` : ''}</small>
-          </td>
-          <td data-label="Permissions">
-            <strong>${esc(accessLine)}</strong>
-            <small>${subLine}</small>
-          </td>
-          <td class="actions">
-            <button class="btn btn-sm btn-primary" type="button" data-adm="perms-student" data-id="${esc(u.id)}">${icon('shield')} Permissions</button>
-            <button class="icon-btn sm" type="button" title="Edit student" data-adm="edit-student" data-id="${esc(u.id)}">${icon('edit')}</button>
-            <button class="icon-btn sm danger" type="button" title="Delete student" data-adm="del-student" data-id="${esc(u.id)}">${icon('trash')}</button>
-          </td>
-        </tr>`;
-    }).join('');
-
-    return `
-      <div class="table-wrap">
-        <table class="table stack-sm">
-          <thead><tr><th>Student</th><th>Payment status</th><th>Unlocked courses</th><th style="text-align:right">Actions</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </div>`;
-  }
-
   function openStudentModal(user) {
     const isEdit = !!user;
     const s = Store.getSettings();
@@ -549,16 +373,13 @@
     const pay = user ? user.payment : { status: 'paid', trxId: '', amount: s.courseFee, lastPaymentDate: Store.todayISO(), validUntil: Store.addDays(Store.todayISO(), s.accessDays) };
 
     openModal({
-      kicker: isEdit ? 'Edit student' : 'Create student',
-      title: isEdit ? `${user.name} (${user.loginId})` : 'New student account',
+      kicker: isEdit ? 'Edit student' : 'New student',
+      title: isEdit ? `${user.name} (${user.loginId})` : 'Add student account',
       size: 'lg',
       body: `
         <form id="student-form" class="form-grid" novalidate>
           <label class="field"><span>Full name <b class="req">*</b></span>
             <input name="name" id="stu-name" type="text" required value="${esc(user ? user.name : '')}" autofocus>
-          </label>
-          <label class="field"><span>Display name</span>
-            <input name="displayName" type="text" value="${esc(user ? user.displayName : '')}" placeholder="Shown in greeting">
           </label>
           <label class="field"><span>Login ID <b class="req">*</b></span>
             <div class="input-group">
@@ -566,7 +387,7 @@
               ${isEdit ? '' : `<button class="btn btn-sm" type="button" id="stu-suggest">Suggest</button>`}
             </div>
           </label>
-          <label class="field"><span>${isEdit ? 'New password <small class="faint">(leave blank to keep)</small>' : 'Password <b class="req">*</b>'}</span>
+          <label class="field"><span>${isEdit ? 'New password <small class="faint">(optional)</small>' : 'Password <b class="req">*</b>'}</span>
             <div class="input-group">
               <input name="password" id="stu-pw" type="text" ${isEdit ? '' : 'required'} value="${isEdit ? '' : esc(Store.generatePassword(10))}" autocomplete="off">
               <button class="btn btn-sm" type="button" id="stu-gen-pw">Generate</button>
@@ -575,13 +396,10 @@
           <label class="field"><span>Mobile number</span>
             <input name="phone" type="tel" value="${esc(user ? user.phone : '')}" placeholder="01XXXXXXXXX">
           </label>
-          <label class="field"><span>Email</span>
-            <input name="email" type="email" value="${esc(user ? user.email : '')}">
-          </label>
 
           <fieldset class="full form-grid">
-            <legend>bKash Payment</legend>
-            <label class="field"><span>Payment status</span>
+            <legend>Payment</legend>
+            <label class="field"><span>Status</span>
               <select name="payStatus">
                 <option value="paid" ${pay.status === 'paid' ? 'selected' : ''}>Paid / Active</option>
                 <option value="pending" ${pay.status === 'pending' ? 'selected' : ''}>Pending Verification</option>
@@ -589,25 +407,19 @@
               </select>
             </label>
             <label class="field"><span>bKash TrxID</span>
-              <input name="trxId" type="text" value="${esc(pay.trxId || '')}" style="text-transform:uppercase;font-family:var(--mono)" placeholder="e.g. 9BX7K2LQ1A">
+              <input name="trxId" type="text" value="${esc(pay.trxId || '')}" style="text-transform:uppercase;font-family:var(--mono)">
             </label>
             <label class="field"><span>Amount (৳)</span>
               <input name="amount" type="number" min="0" step="1" value="${esc(pay.amount || s.courseFee)}">
             </label>
-            <label class="field"><span>Last payment date</span>
-              <input name="lastPaymentDate" type="date" value="${esc(pay.lastPaymentDate || '')}">
-            </label>
-            <label class="field full"><span>Access valid until</span>
-              <div class="input-group">
-                <input name="validUntil" id="stu-valid" type="date" value="${esc(pay.validUntil || '')}">
-                <button class="btn btn-sm" type="button" id="stu-add-days">+${s.accessDays} days</button>
-              </div>
+            <label class="field"><span>Valid until</span>
+              <input name="validUntil" type="date" value="${esc(pay.validUntil || '')}">
             </label>
           </fieldset>
 
           ${isEdit ? '' : `
             <div class="field full">
-              <span class="field-label">Initial unlocked courses</span>
+              <span class="field-label">Enrolled courses</span>
               <div class="check-list">
                 ${courses.map(p => `<label class="check-tile"><input type="checkbox" name="playlists[]" value="${esc(p.id)}"> ${esc(p.title)}</label>`).join('')}
               </div>
@@ -620,18 +432,12 @@
           </div>
         </form>`,
       onMount: (el, api) => {
-        const nameInput = $('#stu-name', el);
-        const loginInput = $('#stu-login', el);
-        const pwInput = $('#stu-pw', el);
-        const validInput = $('#stu-valid', el);
-
         const suggestBtn = $('#stu-suggest', el);
-        if (suggestBtn) suggestBtn.onclick = () => { loginInput.value = Store.suggestLoginId(nameInput.value); };
-        $('#stu-gen-pw', el).onclick = () => { pwInput.value = Store.generatePassword(10); };
-        $('#stu-add-days', el).onclick = () => { validInput.value = Store.addDays(Store.todayISO(), s.accessDays); };
+        if (suggestBtn) suggestBtn.onclick = () => { $('#stu-login', el).value = Store.suggestLoginId($('#stu-name', el).value); };
+        $('#stu-gen-pw', el).onclick = () => { $('#stu-pw', el).value = Store.generatePassword(10); };
         el.querySelector('[data-close]').onclick = () => api.close();
 
-        el.querySelector('#student-form').addEventListener('submit', e => {
+        $('#student-form', el).addEventListener('submit', e => {
           e.preventDefault();
           const d = readForm(e.target);
           const err = $('#stu-err', el);
@@ -640,44 +446,29 @@
             status: d.payStatus,
             trxId: d.trxId,
             amount: Number(d.amount) || 0,
-            lastPaymentDate: d.lastPaymentDate,
+            lastPaymentDate: user ? (user.payment.lastPaymentDate || Store.todayISO()) : Store.todayISO(),
             validUntil: d.validUntil
           };
           try {
             if (isEdit) {
-              const patch = {
-                loginId: d.loginId,
-                name: d.name,
-                displayName: d.displayName || d.name,
-                phone: d.phone,
-                email: d.email,
-                payment
-              };
+              const patch = { loginId: d.loginId, name: d.name, phone: d.phone, payment };
               if (d.password) patch.password = d.password;
               Store.updateUser(user.id, patch);
-              toast('Student account updated.', 'success');
+              toast('Student updated.', 'success');
               api.close();
             } else {
               const created = Store.createUser({
-                loginId: d.loginId,
-                password: d.password,
-                name: d.name,
-                displayName: d.displayName || d.name,
-                phone: d.phone,
-                email: d.email,
-                payment,
-                permissions: { playlists: d.playlists || [], videos: [] }
+                loginId: d.loginId, password: d.password, name: d.name, phone: d.phone,
+                payment, permissions: { playlists: d.playlists || [], videos: [] }
               });
               toast(`Student "${created.loginId}" created.`, 'success');
               api.setBody(`
                 <div class="success-panel">
                   <div class="big-ico">${icon('check')}</div>
                   <h3>Student account created</h3>
-                  <p class="muted">Share these login details with <strong>${esc(created.name)}</strong>:</p>
                   <dl class="cred-box" style="text-align:left;margin:1rem 0">
                     <dt>Login ID</dt><dd>${esc(created.loginId)}</dd>
                     <dt>Password</dt><dd>${esc(d.password)}</dd>
-                    <dt>Status</dt><dd>${esc(created.payment.status)}</dd>
                   </dl>
                   <div class="modal-actions">
                     <button class="btn" type="button" id="copy-new-cred">${icon('copy')} Copy credentials</button>
@@ -699,10 +490,9 @@
   function openPermissionsModal(userId) {
     const initial = Store.getUser(userId);
     if (!initial) return;
-
-    return openModal({
+    openModal({
       kicker: 'Course & video access',
-      title: `Permissions — ${initial.name}`,
+      title: `Access — ${initial.name}`,
       size: 'lg',
       body: '<div id="perm-body"></div>',
       onMount: (el, api) => {
@@ -717,7 +507,7 @@
             <div class="callout warn" style="margin-bottom:1rem">
               ${icon('alert')}
               <div class="grow">
-                <p><strong>Payment is currently ${eff === 'expired' ? 'Expired / Due' : 'Pending Verification'}.</strong> Toggles below are saved, but the student cannot watch videos until payment is Paid / Active.</p>
+                <p><strong>Payment is ${eff === 'expired' ? 'Expired / Due' : 'Pending Verification'}.</strong> Videos stay locked until payment is Paid / Active.</p>
                 <button class="btn btn-sm btn-ok" type="button" id="perm-mark-paid" style="margin-top:.5rem">${icon('check')} Mark Paid / Active (+${s.accessDays} days)</button>
               </div>
             </div>` : '';
@@ -731,9 +521,9 @@
                   <span class="mini-cover">${illus(p.cover)}</span>
                   <div class="grow">
                     <strong>${esc(p.title)}</strong>
-                    <small>${esc(p.level)} · ${videos.length} video${videos.length === 1 ? '' : 's'}</small>
+                    <small>${videos.length} video${videos.length === 1 ? '' : 's'}</small>
                   </div>
-                  <label class="switch" title="Grant entire course">
+                  <label class="switch" title="Grant course">
                     <input type="checkbox" data-perm-pl="${esc(p.id)}" ${hasPl ? 'checked' : ''}>
                     <span class="slider"></span>
                   </label>
@@ -746,23 +536,19 @@
                         <li>
                           <span class="grow">${esc(v.title)}</span>
                           ${hasPl ? `<span class="via">via course</span>` : ''}
-                          <label class="switch sm" title="${hasPl ? 'Included by course access' : 'Grant individual video'}">
+                          <label class="switch sm">
                             <input type="checkbox" data-perm-v="${esc(v.id)}" ${hasV ? 'checked' : ''} ${hasPl ? 'disabled' : ''}>
                             <span class="slider"></span>
                           </label>
                         </li>`;
                     }).join('')}
-                  </ul>` : `<p class="small faint" style="margin:.6rem 0 0">No videos uploaded to ${esc(p.title)} yet.</p>`}
+                  </ul>` : ''}
               </div>`;
           }).join('');
 
           $('#perm-body', el).innerHTML = `
             <div class="row-between" style="margin-bottom:.9rem">
               <div class="row">Login ID <code>${esc(u.loginId)}</code> ${statusBadge(eff)}</div>
-              <div class="row">
-                <button class="btn btn-sm" type="button" id="perm-all-on">Grant both courses</button>
-                <button class="btn btn-sm btn-ghost" type="button" id="perm-all-off">Revoke all</button>
-              </div>
             </div>
             ${payAlert}
             ${blocks}
@@ -783,104 +569,17 @@
               draw();
             };
           }
-          $('#perm-all-on', el).onclick = () => { Store.setAllAccess(u.id, true); toast('Granted both courses.', 'success', 1800); draw(); };
-          $('#perm-all-off', el).onclick = () => { Store.setAllAccess(u.id, false); toast('Revoked all permissions.', 'info', 1800); draw(); };
         }
 
         el.addEventListener('change', e => {
           const plId = e.target.dataset.permPl;
           const vId = e.target.dataset.permV;
-          if (plId) {
-            Store.setPlaylistAccess(userId, plId, e.target.checked);
-            toast(e.target.checked ? 'Course unlocked for student.' : 'Course locked for student.', 'info', 1600);
-            draw();
-          } else if (vId) {
-            Store.setVideoAccess(userId, vId, e.target.checked);
-            toast(e.target.checked ? 'Video unlocked for student.' : 'Video locked for student.', 'info', 1600);
-            draw();
-          }
+          if (plId) { Store.setPlaylistAccess(userId, plId, e.target.checked); draw(); }
+          else if (vId) { Store.setVideoAccess(userId, vId, e.target.checked); draw(); }
         });
-
         draw();
       }
     });
-  }
-
-  /* ------------------------------------------------------------------ *
-   * Tab 4: Manual bKash Payment Requests
-   * ------------------------------------------------------------------ */
-  function requestsTabHTML() {
-    const counts = {
-      new: Store.listRequests('new').length,
-      approved: Store.listRequests('approved').length,
-      rejected: Store.listRequests('rejected').length,
-      all: Store.listRequests('all').length
-    };
-    const filters = [
-      { id: 'new', label: 'New' },
-      { id: 'approved', label: 'Approved' },
-      { id: 'rejected', label: 'Rejected' },
-      { id: 'all', label: 'All' }
-    ];
-    const items = Store.listRequests(state.reqFilter);
-
-    const cards = items.map(r => {
-      const badgeCls = r.status === 'approved' ? 'ok' : r.status === 'rejected' ? 'bad' : 'warn';
-      const badgeLbl = r.status === 'approved' ? 'Approved' : r.status === 'rejected' ? 'Rejected' : 'New';
-      const dupes = Store.trxUsage(r.trxId, r.id);
-      const plTitles = r.requestedPlaylists.map(pid => {
-        const p = Store.getPlaylist(pid);
-        return p ? p.title : pid;
-      });
-      const linked = r.userId ? Store.getUser(r.userId) : null;
-
-      return `
-        <article class="card req-card">
-          <header>
-            <div>
-              <h3>${esc(r.name)}</h3>
-              <span class="small muted">${esc(r.ref)} · ${fmtDateTime(r.createdAt)}</span>
-            </div>
-            <span class="badge badge-${badgeCls}">${badgeLbl}</span>
-          </header>
-
-          ${dupes.length ? `<div class="callout warn" style="margin-top:.7rem">${icon('alert')}<p>This TrxID also appears on ${dupes.length} other record(s). Double-check before approving.</p></div>` : ''}
-
-          <dl class="kv">
-            <dt>Mobile</dt><dd>${esc(r.phone)}</dd>
-            <dt>Sender bKash</dt><dd>${esc(r.senderNumber)}</dd>
-            <dt>TrxID</dt>
-            <dd class="row">
-              <code class="mono">${esc(r.trxId)}</code>
-              <button class="icon-btn sm" type="button" title="Copy TrxID" data-adm="copy-trx" data-val="${esc(r.trxId)}">${icon('copy')}</button>
-            </dd>
-            <dt>Amount</dt><dd>${money(r.amount)}</dd>
-            <dt>Courses</dt><dd>${plTitles.length ? esc(plTitles.join(', ')) : '—'}</dd>
-            ${r.email ? `<dt>Email</dt><dd>${esc(r.email)}</dd>` : ''}
-            ${r.message ? `<dt>Message</dt><dd>${esc(r.message)}</dd>` : ''}
-            ${linked ? `<dt>Student</dt><dd><code>${esc(linked.loginId)}</code> (${esc(linked.name)})</dd>` : ''}
-            ${r.adminNote ? `<dt>Admin note</dt><dd>${esc(r.adminNote)}</dd>` : ''}
-          </dl>
-
-          <div class="row-between">
-            <div class="row">
-              ${r.status === 'new' ? `
-                <button class="btn btn-sm btn-ok" type="button" data-adm="approve-req" data-id="${esc(r.id)}">${icon('check')} Approve &amp; Grant Access</button>
-                <button class="btn btn-sm btn-danger" type="button" data-adm="reject-req" data-id="${esc(r.id)}">${icon('x')} Reject</button>
-              ` : `
-                <button class="btn btn-sm" type="button" data-adm="reopen-req" data-id="${esc(r.id)}">Reopen</button>
-              `}
-            </div>
-            <button class="icon-btn sm danger" type="button" title="Delete request" data-adm="del-req" data-id="${esc(r.id)}">${icon('trash')}</button>
-          </div>
-        </article>`;
-    }).join('');
-
-    return `
-      <div class="chips">
-        ${filters.map(f => `<button class="chip${state.reqFilter === f.id ? ' active' : ''}" type="button" data-adm="req-filter" data-filter="${f.id}">${f.label} <span class="count" style="${f.id === 'new' && counts.new ? '' : 'background:var(--surface-3);color:var(--text)'}">${counts[f.id]}</span></button>`).join('')}
-      </div>
-      ${items.length ? `<div class="req-list">${cards}</div>` : `<div class="empty">${icon('wallet')}<p>No ${state.reqFilter === 'all' ? '' : state.reqFilter + ' '}bKash payment requests.</p></div>`}`;
   }
 
   function openApproveModal(reqId) {
@@ -910,61 +609,37 @@
               <label class="check-tile"><input type="radio" name="mode" value="existing" ${defaultMode === 'existing' ? 'checked' : ''} ${students.length ? '' : 'disabled'}> Update existing student</label>
             </div>
           </div>
-
           <div id="mode-new" class="full form-grid" ${defaultMode === 'new' ? '' : 'hidden'}>
-            <label class="field"><span>New Login ID <b class="req">*</b></span>
-              <input name="loginId" type="text" value="${esc(Store.suggestLoginId(r.name))}">
-            </label>
-            <label class="field"><span>Generated password <b class="req">*</b></span>
-              <div class="input-group">
-                <input name="password" id="app-pw" type="text" value="${esc(Store.generatePassword(10))}">
-                <button class="btn btn-sm" type="button" id="app-gen">Regenerate</button>
-              </div>
+            <label class="field"><span>New Login ID <b class="req">*</b></span><input name="loginId" type="text" value="${esc(Store.suggestLoginId(r.name))}"></label>
+            <label class="field"><span>Password <b class="req">*</b></span>
+              <div class="input-group"><input name="password" id="app-pw" type="text" value="${esc(Store.generatePassword(10))}"><button class="btn btn-sm" type="button" id="app-gen">Regenerate</button></div>
             </label>
           </div>
-
           <div id="mode-existing" class="full form-grid" ${defaultMode === 'existing' ? '' : 'hidden'}>
             <label class="field full"><span>Select student</span>
-              <select name="userId">
-                ${students.map(u => `<option value="${esc(u.id)}" ${matched && matched.id === u.id ? 'selected' : ''}>${esc(u.name)} (${esc(u.loginId)})</option>`).join('')}
-              </select>
+              <select name="userId">${students.map(u => `<option value="${esc(u.id)}" ${matched && matched.id === u.id ? 'selected' : ''}>${esc(u.name)} (${esc(u.loginId)})</option>`).join('')}</select>
             </label>
-            <label class="check full"><input type="checkbox" name="resetPassword"> <span>Also generate a new password for this student</span></label>
           </div>
-
-          <label class="field"><span>Access valid until</span>
-            <input name="validUntil" type="date" value="${esc(Store.addDays(Store.todayISO(), s.accessDays))}">
-          </label>
-          <label class="field"><span>Admin note <small class="faint">(optional)</small></span>
-            <input name="note" type="text" placeholder="e.g. Verified in bKash app">
-          </label>
-
+          <label class="field"><span>Valid until</span><input name="validUntil" type="date" value="${esc(Store.addDays(Store.todayISO(), s.accessDays))}"></label>
           <div class="field full">
             <span class="field-label">Courses to unlock</span>
-            <div class="check-list">
-              ${courses.map(p => `<label class="check-tile"><input type="checkbox" name="playlists[]" value="${esc(p.id)}" ${pre.has(p.id) ? 'checked' : ''}> ${esc(p.title)}</label>`).join('')}
-            </div>
+            <div class="check-list">${courses.map(p => `<label class="check-tile"><input type="checkbox" name="playlists[]" value="${esc(p.id)}" ${pre.has(p.id) ? 'checked' : ''}> ${esc(p.title)}</label>`).join('')}</div>
           </div>
-
           <div class="form-error full" id="app-err" hidden></div>
           <div class="modal-actions full">
             <button class="btn btn-ghost" type="button" data-close>Cancel</button>
-            <button class="btn btn-ok" type="submit">${icon('check')} Approve &amp; Unlock Courses</button>
+            <button class="btn btn-ok" type="submit">${icon('check')} Approve &amp; Unlock</button>
           </div>
         </form>`,
       onMount: (el, api) => {
         const form = $('#approve-form', el);
-        const newBox = $('#mode-new', el);
-        const exBox = $('#mode-existing', el);
-
         $$('input[name="mode"]', form).forEach(radio => {
           radio.addEventListener('change', () => {
             const isNew = radio.value === 'new' && radio.checked;
-            newBox.hidden = !isNew;
-            exBox.hidden = isNew;
+            $('#mode-new', el).hidden = !isNew;
+            $('#mode-existing', el).hidden = isNew;
           });
         });
-
         $('#app-gen', el).onclick = () => { $('#app-pw', el).value = Store.generatePassword(10); };
         el.querySelector('[data-close]').onclick = () => api.close();
 
@@ -975,38 +650,25 @@
           err.hidden = true;
           try {
             const res = Store.approveRequest(reqId, {
-              mode: d.mode,
-              loginId: d.loginId,
-              password: d.password,
-              userId: d.userId,
-              resetPassword: !!d.resetPassword,
-              validUntil: d.validUntil,
-              playlists: d.playlists || [],
-              note: d.note
+              mode: d.mode, loginId: d.loginId, password: d.password, userId: d.userId,
+              validUntil: d.validUntil, playlists: d.playlists || []
             });
-            const unlockedNames = (d.playlists || []).map(pid => {
-              const p = Store.getPlaylist(pid);
-              return p ? p.title : pid;
-            }).join(', ') || 'No new courses';
-
+            const unlockedNames = (d.playlists || []).map(pid => (Store.getPlaylist(pid) || {}).title || pid).join(', ') || 'None';
             const smsText = res.password
-              ? `Welcome to ${s.schoolName}! Your bKash payment (${r.trxId}) is verified.\nLogin ID: ${res.user.loginId}\nPassword: ${res.password}\nUnlocked: ${unlockedNames}`
-              : `${s.schoolName}: Your bKash payment (${r.trxId}) is verified! Log in with "${res.user.loginId}" to watch: ${unlockedNames}`;
-
-            toast(`Approved ${r.ref} for ${res.user.loginId}.`, 'success');
+              ? `Welcome to ${s.schoolName}! Payment (${r.trxId}) verified.\nLogin ID: ${res.user.loginId}\nPassword: ${res.password}\nUnlocked: ${unlockedNames}`
+              : `${s.schoolName}: Payment (${r.trxId}) verified! Log in with "${res.user.loginId}" for: ${unlockedNames}`;
+            toast(`Approved ${r.ref}.`, 'success');
             api.setBody(`
               <div class="success-panel">
                 <div class="big-ico">${icon('check')}</div>
-                <h3>Payment verified &amp; access unlocked</h3>
-                <p class="muted">Send these details to <strong>${esc(r.name)}</strong> (${esc(r.phone)}):</p>
+                <h3>Payment verified &amp; unlocked</h3>
                 <dl class="cred-box" style="text-align:left;margin:1rem 0">
                   <dt>Login ID</dt><dd>${esc(res.user.loginId)}</dd>
-                  ${res.password ? `<dt>Password</dt><dd>${esc(res.password)}</dd>` : `<dt>Password</dt><dd>(kept existing password)</dd>`}
-                  <dt>Valid until</dt><dd>${fmtDate(res.user.payment.validUntil)}</dd>
+                  <dt>Password</dt><dd>${res.password ? esc(res.password) : '(kept existing)'}</dd>
                   <dt>Courses</dt><dd>${esc(unlockedNames)}</dd>
                 </dl>
                 <div class="modal-actions">
-                  <button class="btn" type="button" id="copy-sms">${icon('copy')} Copy SMS / WhatsApp message</button>
+                  <button class="btn" type="button" id="copy-sms">${icon('copy')} Copy message</button>
                   <button class="btn btn-primary" type="button" data-done>Done</button>
                 </div>
               </div>`);
@@ -1029,117 +691,21 @@
       title: `Reject request from ${r.name}`,
       size: 'sm',
       body: `
-        <form id="reject-form" class="stack" novalidate>
-          <p class="muted small">TrxID <code>${esc(r.trxId)}</code> · ${money(r.amount)}</p>
-          <label class="field"><span>Reason / admin note <small class="faint">(optional)</small></span>
-            <textarea name="adminNote" rows="2" placeholder="e.g. TrxID not found in bKash statement" autofocus></textarea>
-          </label>
-          <div class="modal-actions">
-            <button class="btn btn-ghost" type="button" data-close>Cancel</button>
-            <button class="btn btn-danger" type="submit">${icon('x')} Reject request</button>
-          </div>
-        </form>`,
+        <p class="muted small">TrxID <code>${esc(r.trxId)}</code> · ${money(r.amount)}</p>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" type="button" data-close>Cancel</button>
+          <button class="btn btn-danger" type="button" data-ok>${icon('x')} Reject</button>
+        </div>`,
       onMount: (el, api) => {
         el.querySelector('[data-close]').onclick = () => api.close();
-        $('#reject-form', el).addEventListener('submit', e => {
-          e.preventDefault();
-          const d = readForm(e.target);
-          Store.updateRequest(reqId, { status: 'rejected', adminNote: d.adminNote });
-          toast('Payment request marked rejected.', 'info');
+        el.querySelector('[data-ok]').onclick = () => {
+          Store.updateRequest(reqId, { status: 'rejected' });
+          toast('Payment request rejected.', 'info');
           api.close();
-        });
+        };
       }
     });
   }
 
-  /* ------------------------------------------------------------------ *
-   * Tab 5: Site Settings
-   * ------------------------------------------------------------------ */
-  function settingsTabHTML() {
-    const s = Store.getSettings();
-    const a = s.announcement || {};
-    return `
-      <form id="settings-form" class="settings-grid" novalidate>
-        <fieldset class="card form-grid">
-          <legend>School branding &amp; landing copy</legend>
-          <label class="field"><span>School name</span><input name="schoolName" type="text" required value="${esc(s.schoolName)}"></label>
-          <label class="field"><span>Tagline</span><input name="tagline" type="text" value="${esc(s.tagline)}"></label>
-          <label class="field full"><span>Hero headline</span><input name="heroTitle" type="text" value="${esc(s.heroTitle)}"></label>
-          <label class="field full"><span>Hero subtitle</span><textarea name="heroSubtitle" rows="2">${esc(s.heroSubtitle)}</textarea></label>
-          <label class="field"><span>Contact phone</span><input name="contactPhone" type="tel" value="${esc(s.contactPhone)}"></label>
-          <label class="field"><span>Contact email</span><input name="contactEmail" type="email" value="${esc(s.contactEmail)}"></label>
-        </fieldset>
-
-        <fieldset class="card form-grid">
-          <legend>Manual bKash enrollment</legend>
-          <label class="field"><span>bKash number</span><input name="bkashNumber" type="text" value="${esc(s.bkashNumber)}"></label>
-          <label class="field"><span>Account type</span>
-            <select name="bkashAccountType">
-              <option value="Personal" ${s.bkashAccountType === 'Personal' ? 'selected' : ''}>Personal (Send Money)</option>
-              <option value="Merchant" ${s.bkashAccountType === 'Merchant' ? 'selected' : ''}>Merchant (Payment)</option>
-              <option value="Agent" ${s.bkashAccountType === 'Agent' ? 'selected' : ''}>Agent</option>
-            </select>
-          </label>
-          <label class="field"><span>Default course fee (৳)</span><input name="courseFee" type="number" min="0" step="1" value="${esc(s.courseFee)}"></label>
-          <label class="field"><span>Access duration (days)</span><input name="accessDays" type="number" min="1" step="1" value="${esc(s.accessDays)}"></label>
-          <label class="field full"><span>Payment instructions note</span><input name="paymentNote" type="text" value="${esc(s.paymentNote)}"></label>
-        </fieldset>
-
-        <fieldset class="card form-grid">
-          <legend>Announcement banner &amp; pop-up</legend>
-          <label class="check full"><input type="checkbox" name="annEnabled" ${a.enabled ? 'checked' : ''}> <span>Show announcement banner at the top of the site</span></label>
-          <label class="check full"><input type="checkbox" name="annPopup" ${a.popup ? 'checked' : ''}> <span>Also display this announcement once as a pop-up modal on visit</span></label>
-          <label class="field full"><span>Announcement text</span><textarea name="annText" rows="2">${esc(a.text || '')}</textarea></label>
-        </fieldset>
-
-        <div class="form-actions">
-          <button class="btn btn-primary btn-lg" type="submit">${icon('check')} Save site settings</button>
-        </div>
-      </form>`;
-  }
-
-  /* ------------------------------------------------------------------ *
-   * Tab 6: Backup & Restore
-   * ------------------------------------------------------------------ */
-  function backupTabHTML() {
-    const bytes = Store.byteSize();
-    const maxBytes = 5 * 1024 * 1024;
-    const pct = Math.min(100, Math.max(1, Math.round((bytes / maxBytes) * 100)));
-
-    return `
-      <div class="grid-2">
-        <article class="card stack">
-          <h3>${icon('download')} Export &amp; storage</h3>
-          <p class="muted small">Accounts, permissions, bKash requests, settings and video titles live in <code>localStorage</code>. Uploaded video files stay in browser <strong>IndexedDB</strong> on this computer.</p>
-          <div>
-            <div class="row-between small"><span>Metadata used: <strong>${fmtBytes(bytes)}</strong></span><span class="muted">~5 MB limit (${pct}%)</span></div>
-            <div class="meter"><span style="width:${pct}%"></span></div>
-          </div>
-          <dl class="kv">
-            <dt>Accounts</dt><dd>${Store.listUsers().length} (${Store.listUsers('student').length} students)</dd>
-            <dt>Courses</dt><dd>2 (gitStrum101, gitStrum220)</dd>
-            <dt>Uploaded videos</dt><dd>${Store.listVideos().length}</dd>
-            <dt>bKash requests</dt><dd>${Store.listRequests('all').length}</dd>
-          </dl>
-          <button class="btn btn-primary" type="button" data-adm="export">${icon('download')} Download JSON backup</button>
-        </article>
-
-        <article class="card stack">
-          <h3>${icon('upload')} Restore or reset</h3>
-          <p class="muted small">Import a previously exported <code>gitstrum-club-backup-*.json</code> file to restore accounts, permissions, and settings.</p>
-          <div class="dropzone stack">
-            <input type="file" id="backup-file" accept=".json,application/json">
-            <button class="btn" type="button" data-adm="import-json">${icon('upload')} Restore from JSON file</button>
-          </div>
-          <hr>
-          <div>
-            <h4 style="color:#ffb4b4;margin-bottom:.3rem">Reset to default setup</h4>
-            <p class="small muted">Restores the default gitStrum101 &amp; gitStrum220 courses, demo accounts, and clears uploaded local videos.</p>
-            <button class="btn btn-danger btn-sm" type="button" data-adm="reset-seed">${icon('alert')} Reset everything</button>
-          </div>
-        </article>
-      </div>`;
-  }
-
-  global.Admin = { render };
+  global.Admin = { render, openVideoModal };
 })(window);

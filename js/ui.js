@@ -268,18 +268,22 @@
     renderChrome(user, path);
 
     if (path.startsWith('/admin')) {
+      clearHomePlayer();
       if (!user) { if (!soft) { openLoginModal({ next: path }); } showView('landing'); renderLanding(user); return; }
       if (user.role !== 'admin') { toast('The admin panel is for admins only.', 'warn'); navigate('/dashboard'); return; }
       showView('admin'); Admin.render(path, { soft: soft && !routeChanged });
     } else if (path === '/dashboard') {
+      clearHomePlayer();
       if (!user) { if (!soft) openLoginModal({ next: path }); showView('landing'); renderLanding(user); return; }
       if (user.role === 'admin') { navigate('/admin'); return; }
       showView('student'); Student.renderDashboard(user, { soft: soft && !routeChanged });
     } else if (path === '/courses' || path.startsWith('/courses/')) {
-      if (!user) { if (!soft) openLoginModal({ next: path }); showView('landing'); renderLanding(user); return; }
-      if (user.role === 'admin') { navigate('/admin/playlists'); return; }
-      showView('courses'); Student.renderCourses(user, path, { soft: soft && !routeChanged });
+      const seg = path.replace(/^\/courses\/?/, '').split('/')[0];
+      if (seg && Store.getPlaylist(seg)) homeState.courseId = seg;
+      navigate('/');
+      return;
     } else if (path === '/profile') {
+      clearHomePlayer();
       if (!user) { if (!soft) openLoginModal({ next: path }); showView('landing'); renderLanding(user); return; }
       showView('profile'); Student.renderProfile(user, { soft: soft && !routeChanged });
     } else {
@@ -311,7 +315,7 @@
         <button class="btn btn-primary btn-sm" type="button" data-action="open-login">${icon('user')} Login</button>`;
     } else if (user.role === 'admin') {
       html = `
-        <a class="nav-link${is('/')}" href="#/">${icon('grid')} Site</a>
+        <a class="nav-link${is('/')}" href="#/">${icon('grid')} Home</a>
         <a class="nav-link${is('/admin')}" href="#/admin">${icon('sliders')} Admin panel</a>
         <a class="nav-link${is('/profile')}" href="#/profile">${icon('key')} Account</a>
         <button class="nav-link" type="button" data-action="logout">${icon('logout')} Logout</button>
@@ -320,9 +324,7 @@
       html = `
         <a class="nav-link${is('/')}" href="#/">${icon('grid')} Home</a>
         <a class="nav-link${is('/dashboard')}" href="#/dashboard">${icon('wallet')} Dashboard</a>
-        <a class="nav-link${is('/courses')}" href="#/courses">${icon('film')} Courses</a>
         <a class="nav-link${is('/profile')}" href="#/profile">${icon('user')} Profile</a>
-        <button class="nav-link" type="button" data-action="open-bkash">${icon('wallet')} Pay / Renew</button>
         <button class="nav-link" type="button" data-action="logout">${icon('logout')} Logout</button>
         <span class="nav-user"><span class="avatar">${esc(initials(user.displayName))}</span>${esc(user.displayName)}</span>`;
     }
@@ -359,52 +361,357 @@
   }
 
   /* ------------------------------------------------------------------ *
-   * Landing page
+   * Home page + inline playlist viewer (no page navigation needed)
    * ------------------------------------------------------------------ */
+  const homeState = {
+    userId: null,
+    courseId: null,
+    currentVideoId: null,
+    renderedKey: null,
+    dragIdx: -1
+  };
+
+  function clearHomePlayer() {
+    const slot = $('#home-player-slot');
+    if (slot) revokePlayerBlob(slot);
+    homeState.currentVideoId = null;
+    homeState.renderedKey = null;
+  }
+
+  function bindHomePlaylist(panel) {
+    panel.addEventListener('click', async e => {
+      const user = Auth.currentUser();
+      if (!user) return;
+      const course = homeState.courseId ? Store.getPlaylist(homeState.courseId) : null;
+      if (!course) return;
+
+      const btn = e.target.closest('[data-hp]');
+      if (!btn) return;
+      const act = btn.dataset.hp;
+      const id = btn.dataset.id;
+
+      if (act === 'close-panel') {
+        clearHomePlayer();
+        homeState.courseId = null;
+        renderLanding(user);
+      } else if (act === 'upload' && user.role === 'admin') {
+        Admin.openVideoModal(null, course.id);
+      } else if (act === 'edit' && user.role === 'admin') {
+        Admin.openVideoModal(Store.getVideo(id));
+      } else if (act === 'delete' && user.role === 'admin') {
+        const v = Store.getVideo(id);
+        if (!v) return;
+        const ok = await confirmDialog(`Delete "${v.title}" and remove its uploaded video file?`, { title: 'Delete video', danger: true, okText: 'Delete' });
+        if (ok) {
+          if (homeState.currentVideoId === id) clearHomePlayer();
+          Store.deleteVideo(id);
+          toast('Video deleted.', 'info');
+        }
+      } else if (act === 'move-up' && user.role === 'admin') {
+        Store.moveVideo(id, -1);
+      } else if (act === 'move-down' && user.role === 'admin') {
+        Store.moveVideo(id, 1);
+      } else if (act === 'watch') {
+        const v = Store.getVideo(id);
+        if (!v || !Auth.canAccessVideo(user, v)) {
+          Student.openPayToUnlockModal(course, user);
+          return;
+        }
+        homeState.currentVideoId = id;
+        renderHomePlaylist(user, true);
+      } else if (act === 'locked') {
+        Student.openPayToUnlockModal(course, user);
+      } else if (act === 'close-player') {
+        clearHomePlayer();
+        renderHomePlaylist(user, false);
+      } else if (act === 'complete' && homeState.currentVideoId) {
+        const done = Store.toggleProgress(user.id, homeState.currentVideoId);
+        toast(done ? 'Video marked complete!' : 'Marked as not complete.', done ? 'success' : 'info', 2000);
+      } else if (act === 'prev' || act === 'next') {
+        const list = Auth.accessibleVideos(user, course);
+        const i = list.findIndex(x => x.id === homeState.currentVideoId);
+        const target = list[i + (act === 'next' ? 1 : -1)];
+        if (target) {
+          homeState.currentVideoId = target.id;
+          renderHomePlaylist(user, true);
+        }
+      }
+    });
+
+    // Drag-and-drop sequence reordering for admin inside the Home playlist
+    panel.addEventListener('dragstart', e => {
+      const row = e.target.closest('tr[data-drag-idx]');
+      if (!row || !Auth.isAdmin()) return;
+      homeState.dragIdx = Number(row.dataset.dragIdx);
+      row.classList.add('dragging');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', String(homeState.dragIdx));
+      }
+    });
+    panel.addEventListener('dragover', e => {
+      const row = e.target.closest('tr[data-drag-idx]');
+      if (!row || homeState.dragIdx < 0 || !Auth.isAdmin()) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      $$('tr.drag-over', panel).forEach(r => { if (r !== row) r.classList.remove('drag-over'); });
+      row.classList.add('drag-over');
+    });
+    panel.addEventListener('dragleave', e => {
+      const row = e.target.closest('tr[data-drag-idx]');
+      if (row) row.classList.remove('drag-over');
+    });
+    panel.addEventListener('drop', e => {
+      const row = e.target.closest('tr[data-drag-idx]');
+      if (!row || homeState.dragIdx < 0 || !Auth.isAdmin()) return;
+      e.preventDefault();
+      const from = homeState.dragIdx;
+      const to = Number(row.dataset.dragIdx);
+      homeState.dragIdx = -1;
+      $$('tr.drag-over, tr.dragging', panel).forEach(r => r.classList.remove('drag-over', 'dragging'));
+      if (homeState.courseId && from !== to) {
+        Store.reorderVideo(homeState.courseId, from, to);
+        toast('Video order updated.', 'success', 1600);
+      }
+    });
+    panel.addEventListener('dragend', () => {
+      homeState.dragIdx = -1;
+      $$('tr.drag-over, tr.dragging', panel).forEach(r => r.classList.remove('drag-over', 'dragging'));
+    });
+  }
+
   function renderLanding(user) {
+    const uid = user ? user.id : null;
+    if (homeState.userId !== uid) {
+      clearHomePlayer();
+      homeState.userId = uid;
+      homeState.courseId = null;
+    }
+
     const cta = $('#hero-cta');
     if (user) {
-      const dest = user.role === 'admin' ? '#/admin' : '#/dashboard';
-      cta.innerHTML = `<a class="btn btn-primary btn-lg" href="${dest}">${icon('play')} ${user.role === 'admin' ? 'Open admin panel' : 'Go to my dashboard'}</a>
-        ${user.role === 'student' ? `<button class="btn btn-bkash btn-lg" type="button" data-action="open-bkash">${icon('wallet')} Pay / renew with bKash</button>` : ''}`;
+      cta.hidden = true;
+      cta.innerHTML = '';
     } else {
+      cta.hidden = false;
       cta.innerHTML = `<button class="btn btn-bkash btn-lg" type="button" data-action="open-bkash">${icon('wallet')} Enroll with bKash</button>
         <button class="btn btn-lg" type="button" data-action="open-login">${icon('user')} Student / Admin login</button>`;
     }
 
-    const all = Store.listPlaylists();
-    const featured = all.filter(p => p.featured);
-    const list = featured.length ? featured : all;
+    const list = Store.listPlaylists();
     const grid = $('#featured-grid');
-    if (!list.length) { grid.innerHTML = `<div class="empty">${icon('music')}<p>Playlists are coming soon.</p></div>`; return; }
+    const isAdmin = user && user.role === 'admin';
+    const isStudent = user && user.role === 'student';
+
     grid.innerHTML = list.map(p => {
       const videos = Store.listVideos(p.id);
       const acc = user ? Auth.playlistAccess(user, p) : { state: 'locked', unlocked: 0, total: videos.length };
-      const lockChip = acc.state === 'full' ? `<span class="badge badge-ok lock-chip">${icon('unlock')} Unlocked</span>`
+      const unlocked = isAdmin || acc.state === 'full' || acc.state === 'partial';
+      const selected = homeState.courseId === p.id;
+      const lockChip = isAdmin
+        ? `<span class="badge badge-amber no-dot lock-chip">Manage</span>`
+        : acc.state === 'full' ? `<span class="badge badge-ok lock-chip">${icon('unlock')} Unlocked</span>`
         : acc.state === 'partial' ? `<span class="badge badge-info lock-chip">${acc.unlocked}/${acc.total} unlocked</span>`
-        : acc.state === 'awaiting' ? `<span class="badge badge-warn lock-chip">Awaiting payment</span>`
+        : acc.state === 'awaiting' ? `<span class="badge badge-warn lock-chip">${icon('lock')} Pending payment</span>`
         : `<span class="badge badge-muted lock-chip">${icon('lock')} Locked</span>`;
-      const action = user && user.role === 'student' && (acc.state === 'full' || acc.state === 'partial')
-        ? `<a class="btn btn-primary" href="#/courses/${esc(p.id)}">${icon('play')} Open course</a>`
-        : user && user.role === 'admin'
-          ? `<a class="btn" href="#/admin/playlists">${icon('upload')} Upload videos</a>`
-          : `<button class="btn btn-bkash" type="button" data-action="open-bkash" data-playlist="${esc(p.id)}">${icon('wallet')} Enroll via bKash</button>`;
+
+      const action = isAdmin
+        ? `<span class="btn ${selected ? 'btn-ok' : 'btn-primary'}">${icon('film')} ${selected ? 'Viewing playlist' : 'Open playlist & upload'}</span>`
+        : isStudent && unlocked
+          ? `<span class="btn ${selected ? 'btn-ok' : 'btn-primary'}">${icon('play')} ${selected ? 'Viewing playlist' : 'Open playlist'}</span>`
+          : isStudent
+            ? `<span class="btn btn-bkash">${icon('lock')} Pay to unlock</span>`
+            : `<button class="btn btn-bkash" type="button" data-action="open-bkash" data-playlist="${esc(p.id)}">${icon('wallet')} Enroll via bKash</button>`;
+
+      const clickable = isAdmin || isStudent;
       return `
-        <article class="card course-card">
+        <article class="card course-card${clickable ? ` course-card-click${unlocked ? '' : ' is-locked-card'}${selected ? ' is-selected-card' : ''}` : ''}" ${clickable ? `data-home-course="${esc(p.id)}" role="button" tabindex="0"` : ''}>
           <div class="course-cover cover-${esc(p.cover)}">${illus(p.cover)}<span class="badge badge-amber no-dot">${esc(p.level)}</span>${lockChip}</div>
           <div class="course-body">
             <h3>${esc(p.title)}</h3>
             <div class="course-meta"><span>${icon('film')} ${videos.length} video${videos.length === 1 ? '' : 's'}</span></div>
             <p>${esc(p.description)}</p>
-            <ul class="lesson-teaser">
-              ${videos.length
-                ? videos.slice(0, 4).map(v => `<li>${icon(user && Auth.canAccessVideo(user, v) ? 'play' : 'lock')} ${esc(v.title)}</li>`).join('') + (videos.length > 4 ? `<li class="faint">+ ${videos.length - 4} more</li>` : '')
-                : `<li class="faint">${icon('film')} Videos will appear here once uploaded</li>`}
-            </ul>
             ${action}
           </div>
         </article>`;
     }).join('');
+
+    renderHomePlaylist(user, false);
+  }
+
+  function renderHomePlaylist(user, scrollPlayer) {
+    const panel = $('#home-playlist-panel');
+    if (!panel) return;
+    if (!panel.dataset.bound) {
+      bindHomePlaylist(panel);
+      panel.dataset.bound = '1';
+    }
+
+    if (!user || !homeState.courseId) {
+      clearHomePlayer();
+      panel.hidden = true;
+      panel.innerHTML = '';
+      return;
+    }
+
+    const course = Store.getPlaylist(homeState.courseId);
+    if (!course) {
+      clearHomePlayer();
+      homeState.courseId = null;
+      panel.hidden = true;
+      panel.innerHTML = '';
+      return;
+    }
+
+    const isAdmin = user.role === 'admin';
+    const acc = Auth.playlistAccess(user, course);
+    if (!isAdmin && acc.state !== 'full' && acc.state !== 'partial') {
+      clearHomePlayer();
+      homeState.courseId = null;
+      panel.hidden = true;
+      panel.innerHTML = '';
+      toast('Your access to this course was updated.', 'warn');
+      return;
+    }
+
+    panel.hidden = false;
+    const sameShell = panel.dataset.course === course.id && panel.dataset.role === user.role && $('#home-pl-body', panel);
+    if (!sameShell) {
+      panel.dataset.course = course.id;
+      panel.dataset.role = user.role;
+      panel.innerHTML = `
+        <article class="card studio-player" id="home-player-card" style="margin-bottom:1.25rem" hidden>
+          <div id="home-player-slot"></div>
+          <div class="player-meta" id="home-player-meta"></div>
+        </article>
+        <article class="card pl-admin">
+          <header class="pl-admin-head">
+            <span class="mini-cover">${illus(course.cover)}</span>
+            <div class="grow">
+              <div class="row">
+                <h3>${esc(course.title)} Playlist</h3>
+                <span class="badge badge-amber no-dot">${esc(course.level)}</span>
+              </div>
+              <p class="small muted" style="margin:0" id="home-pl-sub"></p>
+            </div>
+            <div class="row">
+              ${isAdmin ? `<button class="btn btn-sm btn-primary" type="button" data-hp="upload">${icon('upload')} Upload video</button>` : ''}
+              <button class="icon-btn sm" type="button" title="Close playlist" data-hp="close-panel">${icon('x')}</button>
+            </div>
+          </header>
+          <div id="home-pl-body"></div>
+        </article>`;
+    }
+
+    const videos = Store.listVideos(course.id);
+    const sub = $('#home-pl-sub', panel);
+    if (sub) {
+      sub.textContent = isAdmin
+        ? `${videos.length} video${videos.length === 1 ? '' : 's'} — drag rows to reorder sequence or upload new videos.`
+        : `${videos.length} video${videos.length === 1 ? '' : 's'} — click any video to watch.`;
+    }
+
+    const body = $('#home-pl-body', panel);
+    if (!videos.length) {
+      body.innerHTML = isAdmin
+        ? `<div class="empty">${icon('upload')}<p>No videos in <strong>${esc(course.title)}</strong> yet. Click <strong>Upload video</strong> above to add one from your computer.</p></div>`
+        : `<div class="empty">${icon('film')}<p>No videos have been uploaded to <strong>${esc(course.title)}</strong> yet.</p></div>`;
+    } else if (isAdmin) {
+      const rows = videos.map((v, idx) => {
+        const isPlaying = v.id === homeState.currentVideoId;
+        return `
+          <tr draggable="true" data-drag-idx="${idx}" class="${isPlaying ? 'playlist-row-active' : ''}">
+            <td data-label="Order" style="width:68px">
+              <span class="drag-handle" title="Drag to reorder"><span class="drag-dots">⋮⋮</span> ${idx + 1}</span>
+            </td>
+            <td data-label="Video title">
+              <strong>${esc(v.title)}</strong>
+              <small>${esc(v.fileName || 'Local video')} · ${fmtBytes(v.fileSize || 0)}</small>
+            </td>
+            <td class="actions">
+              <button class="icon-btn sm" type="button" title="Move up" data-hp="move-up" data-id="${esc(v.id)}" ${idx === 0 ? 'disabled' : ''}>${icon('up')}</button>
+              <button class="icon-btn sm" type="button" title="Move down" data-hp="move-down" data-id="${esc(v.id)}" ${idx === videos.length - 1 ? 'disabled' : ''}>${icon('down')}</button>
+              <button class="btn btn-sm ${isPlaying ? 'btn-ok' : 'btn-primary'}" type="button" data-hp="watch" data-id="${esc(v.id)}">${icon('play')} ${isPlaying ? 'Playing' : 'Play'}</button>
+              <button class="icon-btn sm" type="button" title="Edit video" data-hp="edit" data-id="${esc(v.id)}">${icon('edit')}</button>
+              <button class="icon-btn sm danger" type="button" title="Delete video" data-hp="delete" data-id="${esc(v.id)}">${icon('trash')}</button>
+            </td>
+          </tr>`;
+      }).join('');
+      body.innerHTML = `
+        <div class="table-wrap">
+          <table class="table stack-sm">
+            <thead><tr><th>#</th><th>Video title</th><th style="text-align:right">Actions</th></tr></thead>
+            <tbody id="home-pl-tbody">${rows}</tbody>
+          </table>
+        </div>`;
+    } else {
+      const rows = videos.map((v, idx) => {
+        const canPlay = Auth.canAccessVideo(user, v);
+        const isPlaying = v.id === homeState.currentVideoId;
+        const done = !!user.progress[v.id];
+        return `
+          <tr class="${isPlaying ? 'playlist-row-active' : ''}">
+            <td data-label="#" style="width:42px">${idx + 1}</td>
+            <td data-label="Video title"><strong>${esc(v.title)}</strong></td>
+            <td data-label="Status">
+              ${!canPlay ? `<span class="badge badge-muted">${icon('lock')} Locked</span>`
+                : isPlaying ? `<span class="badge badge-amber">Now playing</span>`
+                : done ? `<span class="badge badge-ok">Completed</span>`
+                : `<span class="badge badge-info">Ready</span>`}
+            </td>
+            <td class="actions">
+              ${canPlay
+                ? `<button class="btn btn-sm ${isPlaying ? 'btn-ok' : 'btn-primary'}" type="button" data-hp="watch" data-id="${esc(v.id)}">${icon('play')} ${isPlaying ? 'Playing' : 'Watch'}</button>`
+                : `<button class="btn btn-sm btn-bkash" type="button" data-hp="locked">${icon('lock')} Pay to unlock</button>`}
+            </td>
+          </tr>`;
+      }).join('');
+      body.innerHTML = `
+        <div class="table-wrap">
+          <table class="table stack-sm">
+            <thead><tr><th>#</th><th>Video title</th><th>Status</th><th style="text-align:right">Watch</th></tr></thead>
+            <tbody id="home-pl-tbody">${rows}</tbody>
+          </table>
+        </div>`;
+    }
+
+    // Update inline player card
+    const card = $('#home-player-card', panel);
+    const slot = $('#home-player-slot', panel);
+    const meta = $('#home-player-meta', panel);
+    if (!homeState.currentVideoId) {
+      card.hidden = true;
+      return;
+    }
+    const v = Store.getVideo(homeState.currentVideoId);
+    if (!v || v.playlistId !== course.id || !Auth.canAccessVideo(user, v)) {
+      clearHomePlayer();
+      card.hidden = true;
+      return;
+    }
+    card.hidden = false;
+    const key = `${v.id}|${v.fileId}`;
+    if (homeState.renderedKey !== key) {
+      homeState.renderedKey = key;
+      mountBlobPlayer(slot, v.fileId, v.title);
+    }
+    const playable = Auth.accessibleVideos(user, course);
+    const idx = playable.findIndex(x => x.id === v.id);
+    const done = !!user.progress[v.id];
+    meta.innerHTML = `
+      <div class="row-between">
+        <div>
+          <p class="kicker" style="margin-bottom:.2rem">${esc(course.title)} · Video ${course.videoIds.indexOf(v.id) + 1}</p>
+          <h2 style="margin:0">${esc(v.title)}</h2>
+        </div>
+        <button class="btn btn-sm btn-ghost" type="button" data-hp="close-player">${icon('x')} Close player</button>
+      </div>
+      <div class="row" style="margin-top:1rem">
+        <button class="btn btn-sm" type="button" data-hp="prev" ${idx <= 0 ? 'disabled' : ''}>${icon('up')} Previous</button>
+        ${isAdmin ? '' : `<button class="btn btn-sm ${done ? 'btn-ok' : ''}" type="button" data-hp="complete">${icon('check')} ${done ? 'Completed' : 'Mark complete'}</button>`}
+        <button class="btn btn-sm btn-primary" type="button" data-hp="next" ${idx < 0 || idx >= playable.length - 1 ? 'disabled' : ''}>${icon('next')} Next video</button>
+      </div>`;
+    if (scrollPlayer) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
   /* ------------------------------------------------------------------ *
@@ -561,8 +868,39 @@
       if (el && actions[el.dataset.action]) { e.preventDefault(); actions[el.dataset.action](el); }
       // close mobile menu after choosing something
       if (e.target.closest('#main-nav a, #main-nav button')) { $('#main-nav').classList.remove('open'); $('.nav-toggle').setAttribute('aria-expanded', 'false'); }
+      const hc = e.target.closest('[data-home-course]');
+      if (hc) {
+        const user = Auth.currentUser();
+        const course = Store.getPlaylist(hc.dataset.homeCourse);
+        if (!user || !course) return;
+        if (user.role === 'admin') {
+          if (homeState.courseId !== course.id) clearHomePlayer();
+          homeState.courseId = course.id;
+          renderLanding(user);
+          const panel = $('#home-playlist-panel');
+          if (panel && !panel.hidden) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        } else if (user.role === 'student') {
+          const a = Auth.playlistAccess(user, course);
+          if (a.state === 'full' || a.state === 'partial') {
+            if (homeState.courseId !== course.id) clearHomePlayer();
+            homeState.courseId = course.id;
+            renderLanding(user);
+            const panel = $('#home-playlist-panel');
+            if (panel && !panel.hidden) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          } else {
+            Student.openPayToUnlockModal(course, user);
+          }
+        }
+        return;
+      }
       const op = e.target.closest('[data-open-playlist]');
       if (op) Student.focusPlaylist(op.dataset.openPlaylist);
+    });
+    document.addEventListener('keydown', e => {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-home-course]')) {
+        e.preventDefault();
+        e.target.click();
+      }
     });
     $('.nav-toggle').addEventListener('click', () => {
       const open = $('#main-nav').classList.toggle('open');

@@ -87,10 +87,7 @@
             <h1>Welcome, ${esc(user.displayName)}</h1>
             <p class="muted">Login ID <code>${esc(user.loginId)}</code> · ${statusBadge(status)}</p>
           </div>
-          <a class="btn btn-primary" href="#/courses">${icon('film')} Go to Courses</a>
         </header>
-
-        ${studentTabsHTML('dashboard')}
 
         <div class="dash-grid-3">
           <article class="card" id="dash-details">
@@ -117,18 +114,13 @@
             </dl>
             ${payCallout}
             ${pendingReq ? `<p class="small muted" style="margin-top:.8rem">${icon('info')} Proof <code>${esc(pendingReq.trxId)}</code> submitted ${fmtDateTime(pendingReq.createdAt)} — awaiting verification.</p>` : ''}
-            <div class="row" style="margin-top:1rem">
-              <button class="btn ${status === 'paid' ? '' : 'btn-bkash'}" type="button" data-action="open-bkash">${icon('wallet')} ${status === 'paid' ? 'Pay / unlock another course' : status === 'expired' ? 'Renew via bKash' : 'Submit bKash payment proof'}</button>
-            </div>
+            ${status !== 'paid' ? `<div class="row" style="margin-top:1rem"><button class="btn btn-bkash" type="button" data-action="open-bkash">${icon('wallet')} ${status === 'expired' ? 'Renew via bKash' : 'Submit bKash payment proof'}</button></div>` : ''}
           </article>
 
           <article class="card" id="dash-courses">
             <h3>${icon('music')} Enrolled courses</h3>
             <p class="muted small" style="margin:0">${unlockedNames.length ? `Active access: <strong>${esc(unlockedNames.join(', '))}</strong>` : 'No active unlocked courses yet.'}</p>
             <ul class="course-status">${courseRows}</ul>
-            <div class="row" style="margin-top:1rem">
-              <a class="btn btn-primary btn-sm" href="#/courses">${icon('play')} Open Courses</a>
-            </div>
           </article>
         </div>
       </div>`;
@@ -262,7 +254,7 @@
     if (!selectedCourse) {
       clearActivePlayer();
       state.courseId = null;
-      renderCourseChooser(root, user);
+      navigate('/');
       return;
     }
 
@@ -344,16 +336,15 @@
               <p class="kicker">Course locked</p>
               <h1>${esc(course.title)}</h1>
             </div>
-            <a class="btn btn-sm" href="#/courses">← Back to Courses</a>
+            <a class="btn btn-sm" href="#/">← Back to Home</a>
           </header>
-          ${studentTabsHTML('courses')}
           <article class="card">
             <div class="empty">
               ${icon('lock')}
               <h3>${esc(course.title)} is locked</h3>
               <p class="muted">Pay the course fee (${money(s.courseFee)}) via bKash and get admin verification to unlock this course's playlist.</p>
               <div class="row" style="justify-content:center;margin-top:1rem">
-                <a class="btn" href="#/courses">← Back to Courses</a>
+                <a class="btn" href="#/">← Back to Home</a>
                 <button class="btn btn-bkash" type="button" data-action="open-bkash" data-playlist="${esc(course.id)}">${icon('wallet')} Pay with bKash to unlock</button>
               </div>
             </div>
@@ -375,10 +366,8 @@
               <h1>${esc(course.title)}</h1>
               <p class="muted">${esc(course.description)}</p>
             </div>
-            <a class="btn btn-sm" href="#/courses">← Back to Courses</a>
+            <a class="btn btn-sm" href="#/">← Back to Home</a>
           </header>
-
-          ${studentTabsHTML('courses')}
 
           <article class="card studio-player" id="course-player-card" style="margin-bottom:1.25rem" hidden>
             <div id="course-player-slot"></div>
@@ -525,7 +514,6 @@
             <div class="row small muted">Login ID <code>${esc(user.loginId)}</code> ${isAdmin ? '<span class="badge badge-amber no-dot">admin</span>' : statusBadge(status)}</div>
           </div>
         </div>
-        ${isAdmin ? '' : studentTabsHTML('profile')}
         <div class="grid-2">
           <article class="card">
             <h3>${icon('user')} Account details</h3>
@@ -585,5 +573,5 @@
 
   function focusPlaylist(id) { navigate(`/courses/${id}`); }
 
-  global.Student = { renderDashboard, renderCourses, renderProfile, focusPlaylist, _state: state };
+  global.Student = { renderDashboard, renderCourses, renderProfile, openPayToUnlockModal, focusPlaylist, _state: state };
 })(window);
