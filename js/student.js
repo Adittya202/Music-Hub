@@ -462,10 +462,10 @@
     }
 
     card.hidden = false;
-    const key = `${v.id}|${v.fileId}`;
+    const key = `${v.id}|${v.videoUrl}`;
     if (state.renderedKey !== key) {
       state.renderedKey = key;
-      UI.mountBlobPlayer(slot, v.fileId, v.title);
+      UI.mountVideoPlayer(slot, v.videoUrl, v.title);
     }
 
     const playable = Auth.accessibleVideos(user, course);
@@ -538,23 +538,29 @@
         </div>
       </div>`;
 
-    root.querySelector('#profile-form').addEventListener('submit', e => {
+    root.querySelector('#profile-form').addEventListener('submit', async e => {
       e.preventDefault();
+      const btn = e.target.querySelector('button[type="submit"]');
       const d = readForm(e.target);
       if (!d.displayName) { toast('Display name cannot be empty.', 'error'); return; }
       if (d.phone && !Store.isValidBDPhone(d.phone)) { toast('Please enter a valid Bangladeshi mobile number.', 'error'); return; }
       if (d.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email)) { toast('Please enter a valid email address.', 'error'); return; }
       const patch = { displayName: d.displayName, phone: d.phone, email: d.email };
       if (isAdmin) patch.name = d.name;
+      const orig = btn.innerHTML;
+      btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> Saving…`;
       try {
         root.dataset.user = '';
-        Store.updateUser(user.id, patch);
+        await Store.updateUser(user.id, patch);
         toast('Profile saved.', 'success');
-      } catch (ex) { toast(ex.message, 'error'); }
+      } catch (ex) {
+        btn.disabled = false; btn.innerHTML = orig;
+        toast(ex.message || 'Could not save profile.', 'error');
+      }
     });
-    root.querySelector('#password-form').addEventListener('submit', e => {
+    root.querySelector('#password-form').addEventListener('submit', async e => {
       e.preventDefault();
-      const f = e.target, err = root.querySelector('#pw-error');
+      const f = e.target, err = root.querySelector('#pw-error'), btn = f.querySelector('button[type="submit"]');
       const cur = f.elements.current.value, nx = f.elements.next.value, cf = f.elements.confirm.value;
       err.hidden = true;
       const fail = m => { err.textContent = m; err.hidden = false; };
@@ -562,8 +568,17 @@
       if (nx.length < 6) return fail('New password must be at least 6 characters.');
       if (nx !== cf) return fail('New passwords do not match.');
       if (nx === cur) return fail('New password must be different from the current one.');
-      try { Store.updateUser(user.id, { password: nx }); f.reset(); toast('Password updated.', 'success'); }
-      catch (ex) { fail(ex.message); }
+      const orig = btn.innerHTML;
+      btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> Updating…`;
+      try {
+        await Store.updateUser(user.id, { password: nx });
+        f.reset();
+        toast('Password updated.', 'success');
+      } catch (ex) {
+        fail(ex.message || 'Could not update password.');
+      } finally {
+        btn.disabled = false; btn.innerHTML = orig;
+      }
     });
   }
 

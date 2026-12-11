@@ -1,98 +1,64 @@
 /* ==========================================================================
    gitStrum club — js/storage.js
    --------------------------------------------------------------------------
-   DATA LAYER:
-     1. Metadata (users, the 2 courses gitStrum101 & gitStrum220, lesson list,
-        permissions, bKash payment requests, site settings) is stored in
-        localStorage under DB_KEY.
-     2. Uploaded video files (Blob/File from the admin's computer) are stored
-        in browser IndexedDB (VideoDB) so large videos (~1 GB) work smoothly
-        without hitting the ~5 MB localStorage limit.
+   SUPABASE PERSISTENCE LAYER (replaces localStorage DB):
+     - Tables: site_settings, playlists, videos, users, bkash_requests
+     - Storage bucket: course-videos (for uploaded course videos)
+     - Realtime + tab-focus sync so bKash requests from phones appear in the
+       Admin portal automatically and permission changes unlock lessons live.
+     - Keeps a fast in-memory cache (`db`) hydrated from Supabase on startup;
+       NO application data is stored in localStorage.
    ========================================================================== */
 (function (global) {
   'use strict';
 
-  const DB_KEY = 'gitstrum_club_db_v2';
-  const SCHEMA_VERSION = 2;
-  const IDB_NAME = 'gitstrum_club_videos_v1';
-  const IDB_STORE = 'videos';
-
   const listeners = new Set();
-  let db = null;
-  let storageOK = true;
+  let realtimeChannel = null;
+  let syncTimer = null;
+  let lastSyncAt = 0;
+  let inFlightSync = null;
 
-  /* ------------------------------------------------------------------ *
-   * IndexedDB wrapper for locally uploaded video files (supports large files)
-   * ------------------------------------------------------------------ */
-  let idbPromise = null;
-  function openVideoDB() {
-    if (idbPromise) return idbPromise;
-    idbPromise = new Promise((resolve, reject) => {
-      if (!global.indexedDB) {
-        reject(new Error('Your browser does not support IndexedDB for local video uploads.'));
-        return;
-      }
-      const req = global.indexedDB.open(IDB_NAME, 1);
-      req.onupgradeneeded = () => {
-        const idb = req.result;
-        if (!idb.objectStoreNames.contains(IDB_STORE)) {
-          idb.createObjectStore(IDB_STORE);
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error || new Error('Could not open local video storage.'));
-    });
-    return idbPromise;
-  }
-
-  const VideoDB = {
-    async put(id, file) {
-      const idb = await openVideoDB();
-      return new Promise((resolve, reject) => {
-        const tx = idb.transaction(IDB_STORE, 'readwrite');
-        tx.objectStore(IDB_STORE).put(file, id);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error || new Error('Could not save video file.'));
-        tx.onabort = () => reject(tx.error || new Error('Video upload aborted (insufficient disk space).'));
-      });
-    },
-    async get(id) {
-      if (!id) return null;
-      const idb = await openVideoDB();
-      return new Promise((resolve, reject) => {
-        const tx = idb.transaction(IDB_STORE, 'readonly');
-        const req = tx.objectStore(IDB_STORE).get(id);
-        req.onsuccess = () => resolve(req.result || null);
-        req.onerror = () => reject(req.error || new Error('Could not read video file.'));
-      });
-    },
-    async remove(id) {
-      if (!id) return;
-      try {
-        const idb = await openVideoDB();
-        await new Promise((resolve, reject) => {
-          const tx = idb.transaction(IDB_STORE, 'readwrite');
-          tx.objectStore(IDB_STORE).delete(id);
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
-        });
-      } catch (e) { console.warn('VideoDB.remove skipped:', e); }
-    },
-    async clear() {
-      try {
-        const idb = await openVideoDB();
-        await new Promise((resolve, reject) => {
-          const tx = idb.transaction(IDB_STORE, 'readwrite');
-          tx.objectStore(IDB_STORE).clear();
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
-        });
-      } catch (e) { console.warn('VideoDB.clear skipped:', e); }
-    }
+  const status = {
+    loading: true,
+    ready: false,
+    syncing: false,
+    error: null,
+    realtime: false
   };
 
   /* ------------------------------------------------------------------ *
-   * Small utilities
+   * Default fallback shape (while initial Supabase fetch is loading)
+   * ------------------------------------------------------------------ */
+  const DEFAULT_SETTINGS = {
+    schoolName: 'gitStrum club',
+    tagline: 'Guitar lessons from the studio to your bedroom',
+    heroTitle: 'Learn guitar under warm studio lights.',
+    heroSubtitle: 'Two focused guitar courses — gitStrum101 and gitStrum220 — unlocked for you as soon as your bKash payment is verified.',
+    bkashNumber: '01700-000000',
+    bkashAccountType: 'Personal',
+    courseFee: 2500,
+    paymentNote: 'Use "Send Money" and write your full name in the Reference field.',
+    contactPhone: '01700-000000',
+    contactEmail: 'hello@gitstrum.club',
+    announcement: {
+      enabled: true,
+      popup: false,
+      text: 'Enrollment open for gitStrum101 & gitStrum220 — pay with bKash and get your gitStrum club login within 24 hours!',
+      updatedAt: '2026-12-01T00:00:00.000Z'
+    }
+  };
+
+  const db = {
+    settings: JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
+    playlists: [],
+    videos: [],
+    users: [],
+    paymentRequests: [],
+    nextRef: 1003
+  };
+
+  /* ------------------------------------------------------------------ *
+   * Utilities
    * ------------------------------------------------------------------ */
   function uid(prefix) {
     let rnd = '';
@@ -111,11 +77,6 @@
     if (offsetDays) d.setDate(d.getDate() + offsetDays);
     return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   }
-  function addDays(isoDate, days) {
-    const base = isoDate ? new Date(isoDate + 'T00:00:00') : new Date();
-    base.setDate(base.getDate() + Number(days || 0));
-    return new Date(base.getTime() - base.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-  }
 
   function generatePassword(len) {
     const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -124,6 +85,10 @@
       ? global.crypto.getRandomValues(new Uint8Array(n))
       : Array.from({ length: n }, () => Math.floor(Math.random() * 256));
     return Array.from(bytes, b => chars[b % chars.length]).join('');
+  }
+
+  function sanitizeFilename(name) {
+    return String(name || 'video.mp4').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 120);
   }
 
   /* ------------------------------------------------------------------ *
@@ -174,248 +139,343 @@
   function hashPassword(password, salt) { return sha256(`gitstrum:${salt}:${password}`); }
 
   /* ------------------------------------------------------------------ *
-   * Defaults & fixed 2-course seed dataset (gitStrum101 & gitStrum220)
-   * ------------------------------------------------------------------ */
-  const DEFAULT_SETTINGS = {
-    schoolName: 'gitStrum club',
-    tagline: 'Guitar lessons from the studio to your bedroom',
-    heroTitle: 'Learn guitar under warm studio lights.',
-    heroSubtitle: 'Two focused guitar courses — gitStrum101 and gitStrum220 — unlocked for you as soon as your bKash payment is verified.',
-    bkashNumber: '01700-000000',
-    bkashAccountType: 'Personal',
-    courseFee: 2500,
-    paymentNote: 'Use "Send Money" and write your full name in the Reference field.',
-    contactPhone: '01700-000000',
-    contactEmail: 'hello@gitstrum.club',
-    announcement: {
-      enabled: true,
-      popup: false,
-      text: 'Enrollment open for gitStrum101 & gitStrum220 — pay with bKash and get your gitStrum club login within 24 hours!',
-      updatedAt: '2026-12-01T00:00:00.000Z'
-    }
-  };
-
-  function defaultCourses() {
-    return [
-      {
-        id: 'pl_101',
-        title: 'gitStrum101',
-        level: 'Beginner',
-        cover: 'acoustic',
-        featured: true,
-        description: 'Foundations of guitar: posture, tuning, open chords, clean fretting and strumming basics.',
-        videoIds: []
-      },
-      {
-        id: 'pl_220',
-        title: 'gitStrum220',
-        level: 'Intermediate',
-        cover: 'electric',
-        featured: true,
-        description: 'Level up your playing: barre chords, smooth transitions, lead scales and fingerpicking.',
-        videoIds: []
-      }
-    ];
-  }
-
-  function makeUser(o) {
-    const salt = makeSalt();
-    return {
-      id: o.id || uid('u'),
-      role: o.role || 'student',
-      loginId: o.loginId,
-      salt,
-      passwordHash: hashPassword(o.password, salt),
-      name: o.name || o.loginId,
-      displayName: o.displayName || o.name || o.loginId,
-      phone: o.phone || '',
-      email: o.email || '',
-      payment: Object.assign({ status: 'pending', trxId: '', amount: 0, lastPaymentDate: '' }, o.payment || {}),
-      permissions: { playlists: arr(o.permissions && o.permissions.playlists), videos: arr(o.permissions && o.permissions.videos) },
-      progress: o.progress || {},
-      createdAt: o.createdAt || nowISO(),
-      lastLoginAt: ''
-    };
-  }
-
-  function buildSeed() {
-    const playlists = defaultCourses();
-    const videos = [];
-
-    const users = [
-      makeUser({
-        id: 'u_admin', role: 'admin', loginId: 'admin', password: 'admin123', name: 'gitStrum Admin', displayName: 'Admin',
-        payment: { status: 'paid' }
-      }),
-      makeUser({
-        id: 'u_rahim', loginId: 'rahim', password: 'student123', name: 'Rahim Ahmed', displayName: 'Rahim', phone: '01712-345678',
-        payment: { status: 'paid', trxId: '9BX7K2LQ1A', amount: 2500, lastPaymentDate: todayISO(-5) },
-        permissions: { playlists: ['pl_101'], videos: [] }
-      }),
-      makeUser({
-        id: 'u_nadia', loginId: 'nadia', password: 'student123', name: 'Nadia Islam', displayName: 'Nadia', phone: '01922-334455',
-        payment: { status: 'pending', trxId: '8CK3M9PZ7D', amount: 2500, lastPaymentDate: todayISO(-1) },
-        permissions: { playlists: ['pl_220'], videos: [] }
-      })
-    ];
-
-    const paymentRequests = [
-      {
-        id: 'req_seed1', ref: 'GS-1001', name: 'Sadia Rahman', phone: '01811-223344', email: 'sadia@example.com', senderNumber: '01811-223344',
-        trxId: 'AB12CD34EF', amount: 2500, requestedPlaylists: ['pl_101'], message: 'Enrolling for gitStrum101.',
-        userId: '', status: 'new', adminNote: '', createdAt: new Date(Date.now() - 3 * 3600e3).toISOString(), resolvedAt: ''
-      },
-      {
-        id: 'req_seed2', ref: 'GS-1002', name: 'Nadia Islam', phone: '01922-334455', email: '', senderNumber: '01922-334455',
-        trxId: '8CK3M9PZ7D', amount: 2500, requestedPlaylists: ['pl_220'], message: 'Paid for gitStrum220.',
-        userId: 'u_nadia', status: 'new', adminNote: '', createdAt: new Date(Date.now() - 26 * 3600e3).toISOString(), resolvedAt: ''
-      }
-    ];
-
-    return { version: SCHEMA_VERSION, settings: JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), users, playlists, videos, paymentRequests, nextRef: 1003 };
-  }
-
-  /* ------------------------------------------------------------------ *
-   * Normalisation: enforces the 2 fixed courses (gitStrum101, gitStrum220)
-   * ------------------------------------------------------------------ */
-  function normalize(data) {
-    if (!data || typeof data !== 'object') throw new Error('Backup file is not a valid gitStrum club JSON document.');
-    const settingsIn = data.settings || {};
-    const baseCourses = defaultCourses();
-    const inPlaylists = arr(data.playlists);
-
-    // Ensure only gitStrum101 (pl_101) and gitStrum220 (pl_220) exist
-    const playlists = baseCourses.map(def => {
-      const existing = inPlaylists.find(p => p && p.id === def.id);
-      return existing ? Object.assign({}, def, existing, { id: def.id, title: def.title, featured: true }) : def;
-    });
-
-    const out = {
-      version: SCHEMA_VERSION,
-      settings: Object.assign({}, DEFAULT_SETTINGS, settingsIn),
-      users: arr(data.users).filter(u => u && u.id && u.loginId),
-      playlists,
-      videos: arr(data.videos).filter(v => v && v.id && (v.playlistId === 'pl_101' || v.playlistId === 'pl_220')),
-      paymentRequests: arr(data.paymentRequests).filter(r => r && r.id),
-      nextRef: Number(data.nextRef) || 1001
-    };
-    out.settings.announcement = Object.assign({}, DEFAULT_SETTINGS.announcement, settingsIn.announcement || {});
-
-    const plIds = new Set(out.playlists.map(p => p.id));
-    const vidIds = new Set(out.videos.map(v => v.id));
-
-    out.playlists.forEach(p => {
-      const own = out.videos.filter(v => v.playlistId === p.id).map(v => v.id);
-      p.videoIds = arr(p.videoIds).filter(id => own.includes(id));
-      own.forEach(id => { if (!p.videoIds.includes(id)) p.videoIds.push(id); });
-    });
-
-    out.users.forEach(u => {
-      u.role = u.role === 'admin' ? 'admin' : 'student';
-      u.name = u.name || u.loginId;
-      u.displayName = u.displayName || u.name;
-      u.phone = u.phone || ''; u.email = u.email || '';
-      u.payment = Object.assign({ status: 'pending', trxId: '', amount: 0, lastPaymentDate: '' }, u.payment || {});
-      u.payment.status = u.payment.status === 'paid' ? 'paid' : 'pending';
-      delete u.payment.validUntil;
-      u.permissions = {
-        playlists: arr(u.permissions && u.permissions.playlists).filter(id => plIds.has(id)),
-        videos: arr(u.permissions && u.permissions.videos).filter(id => vidIds.has(id))
-      };
-      u.progress = (u.progress && typeof u.progress === 'object') ? u.progress : {};
-    });
-
-    out.paymentRequests.forEach(r => {
-      r.status = ['new', 'approved', 'rejected'].includes(r.status) ? r.status : 'new';
-      r.requestedPlaylists = arr(r.requestedPlaylists).filter(id => plIds.has(id));
-    });
-    return out;
-  }
-
-  /* ------------------------------------------------------------------ *
-   * Persistence + change events
-   * ------------------------------------------------------------------ */
-  function emit(type, detail) { listeners.forEach(fn => { try { fn(type, detail); } catch (e) { console.error(e); } }); }
-
-  function persist() {
-    if (!storageOK) return false;
-    try {
-      localStorage.setItem(DB_KEY, JSON.stringify(db));
-      return true;
-    } catch (err) {
-      console.error('gitStrum club: could not save to localStorage', err);
-      emit('error', { message: 'Could not save data (browser storage full or blocked). Export a backup now.', err });
-      return false;
-    }
-  }
-  function commit(reason) { persist(); emit('change', { reason }); }
-
-  function load() {
-    try {
-      const raw = localStorage.getItem(DB_KEY);
-      if (raw) { db = normalize(JSON.parse(raw)); return db; }
-    } catch (err) {
-      if (err && err.name === 'SecurityError') storageOK = false;
-      console.warn('gitStrum club: starting from seed data —', err);
-    }
-    db = buildSeed();
-    persist();
-    return db;
-  }
-
-  global.addEventListener('storage', e => {
-    if (e.key !== DB_KEY) return;
-    try { db = e.newValue ? normalize(JSON.parse(e.newValue)) : buildSeed(); } catch (err) { return; }
-    emit('change', { reason: 'remote', remote: true });
-  });
-
-  /* ------------------------------------------------------------------ *
-   * Validation helpers
+   * Validation & Supabase client helpers
    * ------------------------------------------------------------------ */
   const LOGIN_RE = /^[a-zA-Z0-9._-]{3,32}$/;
   function cleanPhone(p) { return String(p || '').replace(/[\s-]/g, ''); }
   function isValidBDPhone(p) { return /^(?:\+?88)?01[3-9]\d{8}$/.test(cleanPhone(p)); }
   function cleanTrx(t) { return String(t || '').trim().toUpperCase().replace(/\s+/g, ''); }
   function isValidTrx(t) { return /^[A-Z0-9]{8,20}$/.test(cleanTrx(t)); }
-
   function need(cond, message) { if (!cond) throw new Error(message); }
+
+  function sb() {
+    if (!global.supabaseClient) {
+      const msg = (global.supabaseInitError && global.supabaseInitError.message) || 'Supabase client is not ready.';
+      throw new Error(msg);
+    }
+    return global.supabaseClient;
+  }
+
+  function friendlyError(err, fallback) {
+    if (!err) return fallback || 'Database request failed.';
+    const raw = String(err.message || err.details || err.hint || err);
+    if (/Failed to fetch|NetworkError|Load failed|ERR_/i.test(raw)) {
+      return 'Could not reach Supabase. Please check your internet connection and try again.';
+    }
+    if (/relation .* does not exist|Could not find the table/i.test(raw)) {
+      return 'Supabase tables are not set up yet. Run schema.sql once in your Supabase SQL Editor.';
+    }
+    if (/row-level security|permission denied/i.test(raw)) {
+      return 'Supabase RLS policy blocked this action. Make sure you ran all of schema.sql.';
+    }
+    if (/duplicate key|unique constraint/i.test(raw)) {
+      return 'That Login ID or record already exists.';
+    }
+    return raw || fallback || 'Something went wrong while saving to Supabase.';
+  }
+
+  function unwrap(res, fallback) {
+    if (res && res.error) throw new Error(friendlyError(res.error, fallback));
+    return res ? res.data : null;
+  }
+
+  function emit(type, detail) {
+    listeners.forEach(fn => { try { fn(type, detail); } catch (e) { console.error(e); } });
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Row <-> App object mappers
+   * ------------------------------------------------------------------ */
+  function mapSettingsRow(row) {
+    if (!row) return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+    return {
+      schoolName: row.school_name || DEFAULT_SETTINGS.schoolName,
+      tagline: row.tagline || '',
+      heroTitle: row.hero_title || DEFAULT_SETTINGS.heroTitle,
+      heroSubtitle: row.hero_subtitle || '',
+      bkashNumber: row.bkash_number || DEFAULT_SETTINGS.bkashNumber,
+      bkashAccountType: row.bkash_account_type || 'Personal',
+      courseFee: Number(row.course_fee) || 0,
+      paymentNote: row.payment_note || '',
+      contactPhone: row.contact_phone || '',
+      contactEmail: row.contact_email || '',
+      announcement: Object.assign({}, DEFAULT_SETTINGS.announcement, row.announcement || {})
+    };
+  }
+
+  function mapPlaylistRow(row) {
+    return {
+      id: row.id,
+      title: row.title || 'Untitled course',
+      description: row.description || '',
+      level: row.level || 'Beginner',
+      cover: ['acoustic', 'electric', 'mic'].includes(row.cover) ? row.cover : 'acoustic',
+      featured: row.featured !== false,
+      sortOrder: Number(row.sort_order) || 0,
+      videoIds: []
+    };
+  }
+
+  function mapVideoRow(row) {
+    return {
+      id: row.id,
+      playlistId: row.playlist_id,
+      title: row.title || 'Untitled video',
+      description: row.description || '',
+      duration: row.duration || '',
+      notes: row.notes || '',
+      videoUrl: row.video_url || '',
+      storagePath: row.storage_path || '',
+      fileName: row.file_name || '',
+      fileSize: Number(row.file_size) || 0,
+      fileType: row.file_type || 'video/mp4',
+      sortOrder: Number(row.sort_order) || 0,
+      uploadedAt: row.uploaded_at || nowISO()
+    };
+  }
+
+  function mapUserRow(row) {
+    return {
+      id: row.id,
+      role: row.role === 'admin' ? 'admin' : 'student',
+      loginId: row.login_id,
+      passwordHash: row.password_hash,
+      salt: row.salt,
+      name: row.name || row.login_id,
+      displayName: row.display_name || row.name || row.login_id,
+      phone: row.phone || '',
+      email: row.email || '',
+      payment: {
+        status: row.payment_status === 'paid' ? 'paid' : 'pending',
+        trxId: row.trx_id || '',
+        amount: Number(row.payment_amount) || 0,
+        lastPaymentDate: row.last_payment_date || '',
+        expiry: row.expiry || ''
+      },
+      permissions: {
+        playlists: arr(row.permitted_playlists),
+        videos: arr(row.permitted_videos)
+      },
+      progress: (row.progress && typeof row.progress === 'object') ? row.progress : {},
+      createdAt: row.created_at || nowISO(),
+      lastLoginAt: row.last_login_at || ''
+    };
+  }
+
+  function mapRequestRow(row) {
+    return {
+      id: row.id,
+      ref: row.ref || '',
+      name: row.name || '',
+      phone: row.phone || '',
+      email: row.email || '',
+      senderNumber: row.sender_number || '',
+      trxId: row.trx_id || '',
+      amount: Number(row.amount) || 0,
+      requestedPlaylists: arr(row.requested_playlists),
+      message: row.message || '',
+      userId: row.user_id || '',
+      status: ['new', 'approved', 'rejected'].includes(row.status) ? row.status : 'new',
+      adminNote: row.admin_note || '',
+      createdAt: row.created_at || nowISO(),
+      resolvedAt: row.resolved_at || ''
+    };
+  }
+
+  function rebuildPlaylistVideoIds() {
+    db.playlists.sort((a, b) => a.sortOrder - b.sortOrder);
+    db.videos.sort((a, b) => (a.sortOrder - b.sortOrder) || String(a.uploadedAt).localeCompare(String(b.uploadedAt)));
+    db.playlists.forEach(p => {
+      p.videoIds = db.videos.filter(v => v.playlistId === p.id).map(v => v.id);
+    });
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Sync + Realtime
+   * ------------------------------------------------------------------ */
+  async function sync(opts) {
+    opts = opts || {};
+    if (inFlightSync) return inFlightSync;
+    const silent = !!opts.silent;
+
+    inFlightSync = (async () => {
+      status.syncing = true;
+      if (!silent) { status.loading = !status.ready; emit('status', Object.assign({}, status)); }
+      try {
+        const client = sb();
+        const [setRes, plRes, vidRes, usrRes, reqRes] = await Promise.all([
+          client.from('site_settings').select('*').eq('id', 1).maybeSingle(),
+          client.from('playlists').select('*').order('sort_order', { ascending: true }),
+          client.from('videos').select('*').order('sort_order', { ascending: true }).order('uploaded_at', { ascending: true }),
+          client.from('users').select('*').order('created_at', { ascending: true }),
+          client.from('bkash_requests').select('*').order('created_at', { ascending: false })
+        ]);
+
+        const setRow = unwrap(setRes, 'Could not load site settings.');
+        const plRows = unwrap(plRes, 'Could not load courses.') || [];
+        const vidRows = unwrap(vidRes, 'Could not load videos.') || [];
+        const usrRows = unwrap(usrRes, 'Could not load users.') || [];
+        const reqRows = unwrap(reqRes, 'Could not load bKash requests.') || [];
+
+        db.settings = mapSettingsRow(setRow);
+        db.nextRef = (setRow && Number(setRow.next_ref)) || Math.max(1001, reqRows.length + 1001);
+        db.playlists = plRows.map(mapPlaylistRow);
+        db.videos = vidRows.map(mapVideoRow);
+        db.users = usrRows.map(mapUserRow);
+        db.paymentRequests = reqRows.map(mapRequestRow);
+        rebuildPlaylistVideoIds();
+
+        status.ready = true;
+        status.loading = false;
+        status.syncing = false;
+        status.error = null;
+        lastSyncAt = Date.now();
+        emit('status', Object.assign({}, status));
+        emit('change', { reason: opts.reason || 'sync', remote: !!opts.remote });
+        return true;
+      } catch (err) {
+        status.loading = false;
+        status.syncing = false;
+        status.error = friendlyError(err, 'Could not connect to Supabase.');
+        emit('status', Object.assign({}, status));
+        if (!silent) emit('error', { message: status.error, err });
+        return false;
+      } finally {
+        inFlightSync = null;
+      }
+    })();
+
+    return inFlightSync;
+  }
+
+  async function refreshUsers() {
+    const client = sb();
+    const rows = unwrap(await client.from('users').select('*').order('created_at', { ascending: true }), 'Could not refresh accounts.') || [];
+    db.users = rows.map(mapUserRow);
+    return db.users;
+  }
+
+  function scheduleRemoteSync() {
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => { sync({ silent: true, reason: 'realtime', remote: true }); }, 250);
+  }
+
+  function subscribeRealtime() {
+    if (realtimeChannel || !global.supabaseClient || typeof global.supabaseClient.channel !== 'function') return;
+    try {
+      const ch = global.supabaseClient.channel('gitstrum-live');
+      ['bkash_requests', 'users', 'videos', 'playlists', 'site_settings'].forEach(table => {
+        ch.on('postgres_changes', { event: '*', schema: 'public', table }, () => {
+          scheduleRemoteSync();
+        });
+      });
+      ch.subscribe(state => {
+        status.realtime = state === 'SUBSCRIBED';
+        emit('status', Object.assign({}, status));
+      });
+      realtimeChannel = ch;
+    } catch (err) {
+      console.warn('Supabase Realtime unavailable; falling back to tab-focus sync:', err);
+    }
+  }
+
+  function setupFocusSync() {
+    const maybeRefresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (Date.now() - lastSyncAt > 3000) sync({ silent: true, reason: 'focus', remote: true });
+    };
+    global.addEventListener('focus', maybeRefresh);
+    document.addEventListener('visibilitychange', maybeRefresh);
+  }
+
+  async function init() {
+    setupFocusSync();
+    const ok = await sync({ reason: 'init' });
+    subscribeRealtime();
+    return ok;
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Internal finders
+   * ------------------------------------------------------------------ */
   function findUser(id) { const u = db.users.find(x => x.id === id); need(u, 'Student account not found.'); return u; }
   function findPlaylist(id) { const p = db.playlists.find(x => x.id === id); need(p, 'Course not found.'); return p; }
   function findVideo(id) { const v = db.videos.find(x => x.id === id); need(v, 'Video not found.'); return v; }
 
   /* ------------------------------------------------------------------ *
-   * Public API
+   * Public Store API (sync reads from cache, async Supabase mutations)
    * ------------------------------------------------------------------ */
   const Store = {
-    DB_KEY,
-    load,
-    uid, todayISO, addDays, generatePassword, sha256,
-    cleanPhone, isValidBDPhone, cleanTrx, isValidTrx,
-
+    init,
+    sync,
+    refreshUsers,
+    getStatus() { return Object.assign({}, status); },
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-    isPersistent() { return storageOK; },
-    byteSize() { try { return new Blob([localStorage.getItem(DB_KEY) || '']).size; } catch (e) { return 0; } },
+
+    uid, todayISO, generatePassword, sha256,
+    cleanPhone, isValidBDPhone, cleanTrx, isValidTrx,
 
     /* ---------- Settings ---------- */
     getSettings() { return db.settings; },
-    updateSettings(patch) {
+    async updateSettings(patch) {
       const s = db.settings;
       const next = Object.assign({}, s, patch);
       next.schoolName = String(next.schoolName || '').trim() || DEFAULT_SETTINGS.schoolName;
       next.courseFee = Math.max(0, Number(next.courseFee) || 0);
       if (patch.announcement) {
         next.announcement = Object.assign({}, s.announcement, patch.announcement);
-        if (patch.announcement.text !== s.announcement.text || patch.announcement.enabled !== s.announcement.enabled) next.announcement.updatedAt = nowISO();
+        if (patch.announcement.text !== s.announcement.text || patch.announcement.enabled !== s.announcement.enabled) {
+          next.announcement.updatedAt = nowISO();
+        }
       }
+      const row = {
+        id: 1,
+        school_name: next.schoolName,
+        tagline: next.tagline || '',
+        hero_title: next.heroTitle || '',
+        hero_subtitle: next.heroSubtitle || '',
+        bkash_number: next.bkashNumber || '',
+        bkash_account_type: next.bkashAccountType || 'Personal',
+        course_fee: next.courseFee,
+        payment_note: next.paymentNote || '',
+        contact_phone: next.contactPhone || '',
+        contact_email: next.contactEmail || '',
+        announcement: next.announcement,
+        next_ref: db.nextRef,
+        updated_at: nowISO()
+      };
+      unwrap(await sb().from('site_settings').upsert(row, { onConflict: 'id' }), 'Could not save site settings.');
       db.settings = next;
-      commit('settings');
+      emit('change', { reason: 'settings' });
+      return next;
     },
 
-    /* ---------- Courses (2 fixed: gitStrum101, gitStrum220) ---------- */
+    /* ---------- Playlists / Courses ---------- */
     listPlaylists() { return db.playlists; },
     getPlaylist(id) { return db.playlists.find(p => p.id === id) || null; },
+    async savePlaylist(data) {
+      need(String(data.title || '').trim(), 'Course title is required.');
+      const id = data.id || uid('pl');
+      const existing = this.getPlaylist(id);
+      const row = {
+        id,
+        title: data.title.trim(),
+        description: (data.description || '').trim(),
+        level: data.level || 'Beginner',
+        cover: ['acoustic', 'electric', 'mic'].includes(data.cover) ? data.cover : 'acoustic',
+        featured: data.featured !== false,
+        sort_order: existing ? existing.sortOrder : db.playlists.length
+      };
+      const saved = unwrap(await sb().from('playlists').upsert(row, { onConflict: 'id' }).select().single(), 'Could not save course.');
+      const mapped = mapPlaylistRow(saved);
+      const i = db.playlists.findIndex(p => p.id === id);
+      if (i >= 0) db.playlists[i] = mapped; else db.playlists.push(mapped);
+      rebuildPlaylistVideoIds();
+      emit('change', { reason: 'playlist' });
+      return mapped;
+    },
 
-    /* ---------- Videos (local upload only: title + IndexedDB file) ---------- */
+    /* ---------- Videos (Supabase Storage + public.videos) ---------- */
     listVideos(playlistId) {
       if (!playlistId) return db.videos;
       const p = this.getPlaylist(playlistId);
@@ -423,81 +483,146 @@
     },
     getVideo(id) { return db.videos.find(v => v.id === id) || null; },
 
-    /** Upload a local video file to IndexedDB and save the lesson record. */
+    async uploadVideoFile(playlistId, file) {
+      const client = sb();
+      const bucket = (global.SupabaseConfig && global.SupabaseConfig.videoBucket) || 'course-videos';
+      const storagePath = `${playlistId}/${Date.now()}_${sanitizeFilename(file.name)}`;
+      const up = await client.storage.from(bucket).upload(storagePath, file, {
+        contentType: file.type || 'video/mp4',
+        cacheControl: '3600',
+        upsert: true
+      });
+      if (up.error) {
+        const msg = String(up.error.message || '');
+        if (/Bucket not found/i.test(msg)) {
+          throw new Error('Supabase Storage bucket "course-videos" not found. Run schema.sql in Supabase SQL Editor first.');
+        }
+        if (/maximum allowed size|exceeded|413|Payload too large/i.test(msg)) {
+          throw new Error('Video exceeds your Supabase Storage file-size limit (50 MB on Free tier). Compress the video or upgrade your Supabase Storage limit.');
+        }
+        throw new Error(friendlyError(up.error, 'Video upload failed.'));
+      }
+      const pub = client.storage.from(bucket).getPublicUrl(storagePath);
+      const videoUrl = (pub && pub.data && pub.data.publicUrl) || '';
+      return { storagePath, videoUrl };
+    },
+
+    async removeStorageFile(storagePath) {
+      if (!storagePath) return;
+      try {
+        const bucket = (global.SupabaseConfig && global.SupabaseConfig.videoBucket) || 'course-videos';
+        await sb().storage.from(bucket).remove([storagePath]);
+      } catch (e) { console.warn('Could not delete old video file from Storage:', e); }
+    },
+
     async createVideo(data) {
       const p = findPlaylist(data.playlistId);
       const title = String(data.title || '').trim();
       need(title, 'Video title is required.');
       need(data.file, 'Please choose a video file from your computer.');
-      const fileId = uid('vf');
-      await VideoDB.put(fileId, data.file);
-      const v = {
+
+      const { storagePath, videoUrl } = await this.uploadVideoFile(p.id, data.file);
+      const nextOrder = p.videoIds.length;
+      const row = {
         id: uid('v'),
-        playlistId: p.id,
+        playlist_id: p.id,
         title,
-        fileId,
-        fileName: data.file.name || 'video.mp4',
-        fileSize: data.file.size || 0,
-        fileType: data.file.type || 'video/mp4',
-        uploadedAt: nowISO()
+        description: (data.description || '').trim(),
+        duration: (data.duration || '').trim(),
+        notes: (data.notes || '').trim(),
+        video_url: videoUrl,
+        storage_path: storagePath,
+        file_name: data.file.name || 'video.mp4',
+        file_size: data.file.size || 0,
+        file_type: data.file.type || 'video/mp4',
+        sort_order: nextOrder,
+        uploaded_at: nowISO()
       };
-      db.videos.push(v);
-      p.videoIds.push(v.id);
-      commit('video');
-      return v;
+      const saved = unwrap(await sb().from('videos').insert(row).select().single(), 'Could not save video metadata.');
+      const mapped = mapVideoRow(saved);
+      db.videos.push(mapped);
+      rebuildPlaylistVideoIds();
+      emit('change', { reason: 'video' });
+      return mapped;
     },
 
-    /** Update title, course, or replace the uploaded video file. */
     async updateVideo(id, patch) {
       const v = findVideo(id);
+      const update = {};
       if ('title' in patch) {
         const title = String(patch.title || '').trim();
         need(title, 'Video title is required.');
-        v.title = title;
+        update.title = title;
       }
-      if (patch.playlistId && patch.playlistId !== v.playlistId) {
-        const from = findPlaylist(v.playlistId), to = findPlaylist(patch.playlistId);
-        from.videoIds = from.videoIds.filter(x => x !== id);
-        to.videoIds.push(id);
-        v.playlistId = to.id;
+      const targetPl = patch.playlistId && patch.playlistId !== v.playlistId ? findPlaylist(patch.playlistId).id : v.playlistId;
+      if (targetPl !== v.playlistId) {
+        update.playlist_id = targetPl;
+        update.sort_order = this.listVideos(targetPl).length;
       }
+      let oldPath = '';
       if (patch.file) {
-        const oldFileId = v.fileId;
-        const newFileId = uid('vf');
-        await VideoDB.put(newFileId, patch.file);
-        v.fileId = newFileId;
-        v.fileName = patch.file.name || 'video.mp4';
-        v.fileSize = patch.file.size || 0;
-        v.fileType = patch.file.type || 'video/mp4';
-        v.uploadedAt = nowISO();
-        if (oldFileId) VideoDB.remove(oldFileId);
+        const uploaded = await this.uploadVideoFile(targetPl, patch.file);
+        oldPath = v.storagePath;
+        update.storage_path = uploaded.storagePath;
+        update.video_url = uploaded.videoUrl;
+        update.file_name = patch.file.name || 'video.mp4';
+        update.file_size = patch.file.size || 0;
+        update.file_type = patch.file.type || 'video/mp4';
+        update.uploaded_at = nowISO();
       }
-      commit('video');
-      return v;
+      const saved = unwrap(await sb().from('videos').update(update).eq('id', id).select().single(), 'Could not update video.');
+      const mapped = mapVideoRow(saved);
+      const idx = db.videos.findIndex(x => x.id === id);
+      if (idx >= 0) db.videos[idx] = mapped;
+      if (oldPath) this.removeStorageFile(oldPath);
+      rebuildPlaylistVideoIds();
+      emit('change', { reason: 'video' });
+      return mapped;
     },
 
-    deleteVideo(id) {
+    async deleteVideo(id) {
       const v = findVideo(id);
-      const p = this.getPlaylist(v.playlistId);
-      if (p) p.videoIds = p.videoIds.filter(x => x !== id);
+      unwrap(await sb().from('videos').delete().eq('id', id), 'Could not delete video.');
+      if (v.storagePath) this.removeStorageFile(v.storagePath);
       db.videos = db.videos.filter(x => x.id !== id);
-      db.users.forEach(u => { u.permissions.videos = u.permissions.videos.filter(x => x !== id); delete u.progress[id]; });
-      if (v.fileId) VideoDB.remove(v.fileId);
-      commit('video');
+      rebuildPlaylistVideoIds();
+      // Remove stale video ID from any user permissions locally + remotely
+      const affected = db.users.filter(u => u.permissions.videos.includes(id));
+      await Promise.all(affected.map(u => {
+        const nextVids = u.permissions.videos.filter(x => x !== id);
+        u.permissions.videos = nextVids;
+        return sb().from('users').update({ permitted_videos: nextVids }).eq('id', u.id);
+      }));
+      emit('change', { reason: 'video' });
     },
-    moveVideo(id, dir) {
+
+    async persistPlaylistOrder(playlistId, orderedIds) {
+      const client = sb();
+      await Promise.all(orderedIds.map((vid, idx) => {
+        const item = db.videos.find(v => v.id === vid);
+        if (item) item.sortOrder = idx;
+        return client.from('videos').update({ sort_order: idx }).eq('id', vid).then(res => unwrap(res, 'Could not reorder videos.'));
+      }));
+      rebuildPlaylistVideoIds();
+      emit('change', { reason: 'video' });
+    },
+
+    async moveVideo(id, dir) {
       const v = findVideo(id), p = findPlaylist(v.playlistId);
-      const i = p.videoIds.indexOf(id), j = i + dir;
-      if (j < 0 || j >= p.videoIds.length) return;
-      [p.videoIds[i], p.videoIds[j]] = [p.videoIds[j], p.videoIds[i]];
-      commit('video');
+      const list = p.videoIds.slice();
+      const i = list.indexOf(id), j = i + dir;
+      if (j < 0 || j >= list.length) return;
+      [list[i], list[j]] = [list[j], list[i]];
+      await this.persistPlaylistOrder(p.id, list);
     },
-    reorderVideo(playlistId, fromIdx, toIdx) {
+
+    async reorderVideo(playlistId, fromIdx, toIdx) {
       const p = findPlaylist(playlistId);
       if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= p.videoIds.length || toIdx >= p.videoIds.length) return;
-      const [moved] = p.videoIds.splice(fromIdx, 1);
-      p.videoIds.splice(toIdx, 0, moved);
-      commit('video');
+      const list = p.videoIds.slice();
+      const [moved] = list.splice(fromIdx, 1);
+      list.splice(toIdx, 0, moved);
+      await this.persistPlaylistOrder(p.id, list);
     },
 
     /* ---------- Users ---------- */
@@ -517,83 +642,139 @@
       while (this.isLoginIdTaken(id)) id = `${base}${++n}`;
       return id;
     },
-    createUser(data) {
+
+    async createUser(data) {
       const loginId = String(data.loginId || '').trim();
       need(LOGIN_RE.test(loginId), 'Login ID must be 3–32 characters: letters, numbers, dot, dash or underscore.');
       need(!this.isLoginIdTaken(loginId), `Login ID "${loginId}" is already taken.`);
       need(String(data.password || '').length >= 6, 'Password must be at least 6 characters.');
       need(String(data.name || '').trim(), 'Student name is required.');
-      const u = makeUser(Object.assign({}, data, { loginId, name: data.name.trim() }));
-      if (u.payment.trxId) u.payment.trxId = cleanTrx(u.payment.trxId);
-      db.users.push(u); commit('user');
-      return u;
+      const salt = makeSalt();
+      const pay = Object.assign({ status: 'pending', trxId: '', amount: 0, lastPaymentDate: '', expiry: '' }, data.payment || {});
+      const row = {
+        id: data.id || uid('u'),
+        role: data.role === 'admin' ? 'admin' : 'student',
+        login_id: loginId,
+        password_hash: hashPassword(data.password, salt),
+        salt,
+        name: data.name.trim(),
+        display_name: (data.displayName || data.name).trim(),
+        phone: (data.phone || '').trim(),
+        email: (data.email || '').trim(),
+        payment_status: pay.status === 'paid' ? 'paid' : 'pending',
+        trx_id: cleanTrx(pay.trxId),
+        payment_amount: Number(pay.amount) || 0,
+        last_payment_date: pay.lastPaymentDate || '',
+        expiry: pay.expiry || '',
+        permitted_playlists: arr(data.permissions && data.permissions.playlists).filter(pid => this.getPlaylist(pid)),
+        permitted_videos: arr(data.permissions && data.permissions.videos).filter(vid => this.getVideo(vid)),
+        progress: data.progress || {},
+        created_at: nowISO()
+      };
+      const saved = unwrap(await sb().from('users').insert(row).select().single(), 'Could not create student account.');
+      const mapped = mapUserRow(saved);
+      db.users.push(mapped);
+      emit('change', { reason: 'user' });
+      return mapped;
     },
-    updateUser(id, patch) {
+
+    async updateUser(id, patch) {
       const u = findUser(id);
+      const update = {};
       if ('loginId' in patch) {
         const lid = String(patch.loginId || '').trim();
         need(LOGIN_RE.test(lid), 'Login ID must be 3–32 characters: letters, numbers, dot, dash or underscore.');
         need(!this.isLoginIdTaken(lid, id), `Login ID "${lid}" is already taken.`);
-        u.loginId = lid;
+        update.login_id = lid;
       }
-      if ('name' in patch) { need(String(patch.name || '').trim(), 'Name is required.'); u.name = patch.name.trim(); }
-      ['displayName', 'phone', 'email'].forEach(k => { if (k in patch) u[k] = String(patch[k] || '').trim(); });
-      if (!u.displayName) u.displayName = u.name;
+      if ('name' in patch) {
+        need(String(patch.name || '').trim(), 'Name is required.');
+        update.name = patch.name.trim();
+      }
+      if ('displayName' in patch) update.display_name = String(patch.displayName || '').trim() || update.name || u.name;
+      if ('phone' in patch) update.phone = String(patch.phone || '').trim();
+      if ('email' in patch) update.email = String(patch.email || '').trim();
       if (patch.password) {
         need(String(patch.password).length >= 6, 'Password must be at least 6 characters.');
-        u.salt = makeSalt(); u.passwordHash = hashPassword(patch.password, u.salt);
+        const salt = makeSalt();
+        update.salt = salt;
+        update.password_hash = hashPassword(patch.password, salt);
       }
       if (patch.payment) {
-        Object.assign(u.payment, patch.payment);
-        u.payment.trxId = cleanTrx(u.payment.trxId);
-        u.payment.amount = Number(u.payment.amount) || 0;
+        const merged = Object.assign({}, u.payment, patch.payment);
+        update.payment_status = merged.status === 'paid' ? 'paid' : 'pending';
+        update.trx_id = cleanTrx(merged.trxId);
+        update.payment_amount = Number(merged.amount) || 0;
+        update.last_payment_date = merged.lastPaymentDate || '';
+        update.expiry = merged.expiry || '';
       }
       if (patch.permissions) {
-        if (patch.permissions.playlists) u.permissions.playlists = arr(patch.permissions.playlists).filter(pid => this.getPlaylist(pid));
-        if (patch.permissions.videos) u.permissions.videos = arr(patch.permissions.videos).filter(vid => this.getVideo(vid));
+        if (patch.permissions.playlists) update.permitted_playlists = arr(patch.permissions.playlists).filter(pid => this.getPlaylist(pid));
+        if (patch.permissions.videos) update.permitted_videos = arr(patch.permissions.videos).filter(vid => this.getVideo(vid));
       }
-      commit('user'); return u;
+      if (patch.progress) update.progress = patch.progress;
+
+      const saved = unwrap(await sb().from('users').update(update).eq('id', id).select().single(), 'Could not update account.');
+      const mapped = mapUserRow(saved);
+      const idx = db.users.findIndex(x => x.id === id);
+      if (idx >= 0) db.users[idx] = mapped;
+      emit('change', { reason: 'user' });
+      return mapped;
     },
-    deleteUser(id) {
+
+    async deleteUser(id) {
       const u = findUser(id);
       need(!(u.role === 'admin' && db.users.filter(x => x.role === 'admin').length <= 1), 'You cannot delete the last admin account.');
+      unwrap(await sb().from('users').delete().eq('id', id), 'Could not delete student.');
       db.users = db.users.filter(x => x.id !== id);
       db.paymentRequests.forEach(r => { if (r.userId === id) r.userId = ''; });
-      commit('user');
+      emit('change', { reason: 'user' });
     },
+
     verifyPassword(user, password) { return !!user && hashPassword(String(password || ''), user.salt) === user.passwordHash; },
-    touchLogin(id) { const u = this.getUser(id); if (u) { u.lastLoginAt = nowISO(); commit('login'); } },
-    toggleProgress(userId, videoId) {
+
+    async touchLogin(id) {
+      const u = this.getUser(id);
+      if (!u) return;
+      const ts = nowISO();
+      u.lastLoginAt = ts;
+      try { await sb().from('users').update({ last_login_at: ts }).eq('id', id); } catch (e) { /* non-critical */ }
+    },
+
+    async toggleProgress(userId, videoId) {
       const u = findUser(userId);
-      if (u.progress[videoId]) delete u.progress[videoId]; else u.progress[videoId] = true;
-      commit('progress');
-      return !!u.progress[videoId];
+      const next = Object.assign({}, u.progress);
+      if (next[videoId]) delete next[videoId]; else next[videoId] = true;
+      await this.updateUser(userId, { progress: next });
+      return !!next[videoId];
     },
 
     /* ---------- Permissions ---------- */
-    setPlaylistAccess(userId, playlistId, on) {
+    async updatePermissions(userId, perms) {
+      return this.updateUser(userId, { permissions: perms });
+    },
+    async setPlaylistAccess(userId, playlistId, on) {
       const u = findUser(userId); findPlaylist(playlistId);
       const list = u.permissions.playlists.filter(x => x !== playlistId);
       if (on) list.push(playlistId);
-      u.permissions.playlists = list;
-      commit('permission');
+      await this.updateUser(userId, { permissions: { playlists: list } });
     },
-    setVideoAccess(userId, videoId, on) {
+    async setVideoAccess(userId, videoId, on) {
       const u = findUser(userId); findVideo(videoId);
       const list = u.permissions.videos.filter(x => x !== videoId);
       if (on) list.push(videoId);
-      u.permissions.videos = list;
-      commit('permission');
+      await this.updateUser(userId, { permissions: { videos: list } });
     },
-    setAllAccess(userId, on) {
-      const u = findUser(userId);
-      u.permissions.playlists = on ? db.playlists.map(p => p.id) : [];
-      u.permissions.videos = [];
-      commit('permission');
+    async setAllAccess(userId, on) {
+      findUser(userId);
+      await this.updateUser(userId, { permissions: { playlists: on ? db.playlists.map(p => p.id) : [], videos: [] } });
     },
 
-    /* ---------- bKash payment requests ---------- */
-    listRequests(status) { const all = db.paymentRequests.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)); return status && status !== 'all' ? all.filter(r => r.status === status) : all; },
+    /* ---------- bKash Payment Requests ---------- */
+    listRequests(filter) {
+      const all = db.paymentRequests.slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+      return filter && filter !== 'all' ? all.filter(r => r.status === filter) : all;
+    },
     getRequest(id) { return db.paymentRequests.find(r => r.id === id) || null; },
     trxUsage(trxId, exceptRequestId) {
       const t = cleanTrx(trxId);
@@ -603,74 +784,110 @@
       db.users.forEach(u => { if (cleanTrx(u.payment.trxId) === t) hits.push({ type: 'user', item: u }); });
       return hits;
     },
-    createRequest(data) {
+
+    async createRequest(data) {
       need(String(data.name || '').trim().length >= 2, 'Please enter your full name.');
       need(isValidBDPhone(data.phone), 'Please enter a valid Bangladeshi mobile number (e.g. 01712-345678).');
       need(isValidBDPhone(data.senderNumber), 'Please enter the bKash number you sent the money from.');
       need(isValidTrx(data.trxId), 'TrxID should be 8–20 letters/numbers, exactly as in your bKash SMS.');
       need(Number(data.amount) > 0, 'Please enter the amount you paid.');
       const trxId = cleanTrx(data.trxId);
-      const dupe = this.trxUsage(trxId).filter(h => !(h.type === 'user' && h.item.id === data.userId));
-      need(!dupe.length, 'This TrxID has already been submitted. If you think this is a mistake, contact us.');
-      const r = {
-        id: uid('req'), ref: `GS-${db.nextRef++}`,
-        name: data.name.trim(), phone: cleanPhone(data.phone), email: (data.email || '').trim(), senderNumber: cleanPhone(data.senderNumber),
-        trxId, amount: Number(data.amount), requestedPlaylists: arr(data.requestedPlaylists).filter(id => this.getPlaylist(id)),
-        message: (data.message || '').trim().slice(0, 500), userId: data.userId || '',
-        status: 'new', adminNote: '', createdAt: nowISO(), resolvedAt: ''
-      };
-      db.paymentRequests.push(r); commit('request');
-      return r;
-    },
-    updateRequest(id, patch) {
-      const r = this.getRequest(id); need(r, 'Request not found.');
-      Object.assign(r, patch);
-      if (patch.status && patch.status !== 'new') r.resolvedAt = nowISO();
-      if (patch.status === 'new') r.resolvedAt = '';
-      commit('request'); return r;
-    },
-    deleteRequest(id) { db.paymentRequests = db.paymentRequests.filter(r => r.id !== id); commit('request'); },
 
-    approveRequest(reqId, opts) {
+      // Check duplicate TrxID against fresh DB before inserting
+      const dupes = unwrap(await sb().from('bkash_requests').select('id, status').eq('trx_id', trxId).neq('status', 'rejected'), 'Could not verify TrxID.') || [];
+      need(!dupes.length, 'This TrxID has already been submitted. If you think this is a mistake, contact us.');
+
+      const refNum = db.nextRef++;
+      const row = {
+        id: uid('req'),
+        ref: `GS-${refNum}`,
+        name: data.name.trim(),
+        phone: cleanPhone(data.phone),
+        email: (data.email || '').trim(),
+        sender_number: cleanPhone(data.senderNumber),
+        trx_id: trxId,
+        amount: Number(data.amount),
+        requested_playlists: arr(data.requestedPlaylists).filter(id => this.getPlaylist(id)),
+        message: (data.message || '').trim().slice(0, 500),
+        user_id: data.userId || '',
+        status: 'new',
+        admin_note: '',
+        created_at: nowISO()
+      };
+      const saved = unwrap(await sb().from('bkash_requests').insert(row).select().single(), 'Could not submit bKash payment proof.');
+      try { await sb().from('site_settings').update({ next_ref: db.nextRef }).eq('id', 1); } catch (e) { /* non-critical */ }
+      const mapped = mapRequestRow(saved);
+      db.paymentRequests.unshift(mapped);
+      emit('change', { reason: 'request' });
+      return mapped;
+    },
+
+    async updateRequest(id, patch) {
+      const r = this.getRequest(id); need(r, 'Request not found.');
+      const update = {};
+      if ('status' in patch) {
+        update.status = patch.status;
+        update.resolved_at = patch.status === 'new' ? null : nowISO();
+      }
+      if ('adminNote' in patch) update.admin_note = patch.adminNote || '';
+      if ('userId' in patch) update.user_id = patch.userId || '';
+      const saved = unwrap(await sb().from('bkash_requests').update(update).eq('id', id).select().single(), 'Could not update request.');
+      const mapped = mapRequestRow(saved);
+      const idx = db.paymentRequests.findIndex(x => x.id === id);
+      if (idx >= 0) db.paymentRequests[idx] = mapped;
+      emit('change', { reason: 'request' });
+      return mapped;
+    },
+
+    async deleteRequest(id) {
+      unwrap(await sb().from('bkash_requests').delete().eq('id', id), 'Could not delete payment request.');
+      db.paymentRequests = db.paymentRequests.filter(r => r.id !== id);
+      emit('change', { reason: 'request' });
+    },
+
+    async approveRequest(reqId, opts) {
       const r = this.getRequest(reqId); need(r, 'Request not found.');
       const payment = { status: 'paid', trxId: r.trxId, amount: r.amount, lastPaymentDate: todayISO() };
       let user, password = '';
       if (opts.mode === 'new') {
         password = opts.password || generatePassword(10);
-        user = this.createUser({ loginId: opts.loginId, password, name: r.name, phone: r.phone, email: r.email, payment,
-          permissions: { playlists: arr(opts.playlists), videos: [] } });
+        user = await this.createUser({
+          loginId: opts.loginId, password, name: r.name, phone: r.phone, email: r.email, payment,
+          permissions: { playlists: arr(opts.playlists), videos: [] }
+        });
       } else {
-        user = findUser(opts.userId);
-        const playlists = Array.from(new Set(user.permissions.playlists.concat(arr(opts.playlists))));
-        Object.assign(user.payment, payment);
-        user.permissions.playlists = playlists.filter(pid => this.getPlaylist(pid));
-        if (opts.resetPassword) { password = generatePassword(10); user.salt = makeSalt(); user.passwordHash = hashPassword(password, user.salt); }
+        const existing = findUser(opts.userId);
+        const playlists = Array.from(new Set(existing.permissions.playlists.concat(arr(opts.playlists))));
+        const patch = { payment, permissions: { playlists } };
+        if (opts.resetPassword) { password = generatePassword(10); patch.password = password; }
+        user = await this.updateUser(existing.id, patch);
       }
-      r.status = 'approved'; r.userId = user.id; r.resolvedAt = nowISO(); r.adminNote = opts.note || r.adminNote || '';
-      commit('approve');
+      await this.updateRequest(reqId, { status: 'approved', userId: user.id, adminNote: opts.note || r.adminNote || '' });
       return { user, password };
     },
 
-    /* ---------- Backup / restore ---------- */
+    /* ---------- JSON Export ---------- */
     exportJSON() {
-      return JSON.stringify(Object.assign({ app: 'gitStrum club', exportedAt: nowISO() }, db), null, 2);
+      return JSON.stringify({
+        app: 'gitStrum club',
+        source: 'supabase',
+        exportedAt: nowISO(),
+        settings: db.settings,
+        playlists: db.playlists,
+        videos: db.videos,
+        users: db.users,
+        paymentRequests: db.paymentRequests
+      }, null, 2);
     },
-    importJSON(text) {
-      let parsed;
-      try { parsed = JSON.parse(text); } catch (e) { throw new Error('That file is not valid JSON.'); }
-      const next = normalize(parsed);
-      need(next.users.some(u => u.role === 'admin'), 'Backup must contain at least one admin account.');
-      db = next; commit('import');
-      return { users: db.users.length, playlists: db.playlists.length, videos: db.videos.length, requests: db.paymentRequests.length };
-    },
-    resetToSeed() {
-      VideoDB.clear();
-      db = buildSeed();
-      commit('reset');
-    }
+
+    /* ---------- Convenient Aliases ---------- */
+    submitRequest(data) { return this.createRequest(data); },
+    getUsers(role) { return this.listUsers(role); },
+    saveUser(data) { return data && data.id && this.getUser(data.id) ? this.updateUser(data.id, data) : this.createUser(data); },
+    getPlaylists() { return this.listPlaylists(); },
+    saveVideo(data) { return data && data.id && this.getVideo(data.id) ? this.updateVideo(data.id, data) : this.createVideo(data); },
+    saveSettings(patch) { return this.updateSettings(patch); }
   };
 
-  global.VideoDB = VideoDB;
   global.Store = Store;
-  load();
 })(window);

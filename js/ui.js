@@ -221,27 +221,26 @@
     });
   }
 
-  /** Load an uploaded video file from IndexedDB into `container` safely. */
-  async function mountBlobPlayer(container, fileId, title) {
+  /** Mount a video URL (Supabase Storage or local preview blob) into `container`. */
+  function mountVideoPlayer(container, url, title) {
     if (!container) return;
-    const token = ++mountSeq;
-    container.dataset.mountToken = String(token);
     revokePlayerBlob(container);
-    container.innerHTML = `<div class="player-frame"><div class="player-empty">${icon('film')}<p>Loading video…</p></div></div>`;
-    try {
-      const blob = await VideoDB.get(fileId);
-      if (container.dataset.mountToken !== String(token) || !container.isConnected) return;
-      if (!blob) {
-        container.innerHTML = `<div class="player-frame"><div class="player-empty">${icon('alert')}<p><strong>Video file not found on this browser.</strong><br>Upload the video again from Admin → Courses &amp; Videos.</p></div></div>`;
-        return;
-      }
-      const url = URL.createObjectURL(blob);
-      activeBlobs.set(container, url);
-      container.innerHTML = playerHTML(url, title);
-      wirePlayer(container);
-    } catch (err) {
-      if (container.dataset.mountToken !== String(token)) return;
-      container.innerHTML = `<div class="player-frame"><div class="player-empty">${icon('alert')}<p>Could not load video: ${esc(err.message)}</p></div></div>`;
+    container.innerHTML = playerHTML(url, title);
+    wirePlayer(container);
+  }
+
+  function renderSyncBanner(st) {
+    const el = $('#sync-banner');
+    if (!el) return;
+    if (st.loading && !st.ready) {
+      el.hidden = false;
+      el.innerHTML = `<div class="sync-bar"><span class="row"><span class="spinner"></span> Connecting to Supabase…</span></div>`;
+    } else if (st.error) {
+      el.hidden = false;
+      el.innerHTML = `<div class="sync-bar err"><span>${icon('alert')} ${esc(st.error)}</span><button class="btn btn-sm" type="button" data-action="retry-sync">Retry</button></div>`;
+    } else {
+      el.hidden = true;
+      el.innerHTML = '';
     }
   }
 
@@ -261,19 +260,29 @@
   /** Render the current route. `soft` = data refresh (keep scroll position). */
   function render(soft) {
     const path = currentPath();
+    const st = Store.getStatus();
     const user = Auth.currentUser();
     const routeChanged = path !== lastPath;
     lastPath = path;
     renderChrome(user, path);
+    renderSyncBanner(st);
 
     if (path.startsWith('/admin')) {
       clearHomePlayer();
-      if (!user) { if (!soft) { openLoginModal({ next: path }); } showView('landing'); renderLanding(user); return; }
+      if (!user) {
+        if (st.loading && !st.ready) { showView('admin'); $('#view-admin').innerHTML = `<div class="page container"><div class="loading-state"><span class="spinner"></span> Loading admin panel…</div></div>`; return; }
+        if (!soft) openLoginModal({ next: path });
+        showView('landing'); renderLanding(user); return;
+      }
       if (user.role !== 'admin') { toast('The admin panel is for admins only.', 'warn'); navigate('/dashboard'); return; }
       showView('admin'); Admin.render(path, { soft: soft && !routeChanged });
     } else if (path === '/dashboard') {
       clearHomePlayer();
-      if (!user) { if (!soft) openLoginModal({ next: path }); showView('landing'); renderLanding(user); return; }
+      if (!user) {
+        if (st.loading && !st.ready) { showView('student'); $('#view-student').innerHTML = `<div class="page container"><div class="loading-state"><span class="spinner"></span> Loading dashboard…</div></div>`; return; }
+        if (!soft) openLoginModal({ next: path });
+        showView('landing'); renderLanding(user); return;
+      }
       if (user.role === 'admin') { navigate('/admin'); return; }
       showView('student'); Student.renderDashboard(user, { soft: soft && !routeChanged });
     } else if (path === '/courses' || path.startsWith('/courses/')) {
@@ -283,7 +292,11 @@
       return;
     } else if (path === '/profile') {
       clearHomePlayer();
-      if (!user) { if (!soft) openLoginModal({ next: path }); showView('landing'); renderLanding(user); return; }
+      if (!user) {
+        if (st.loading && !st.ready) { showView('profile'); $('#view-profile').innerHTML = `<div class="page container"><div class="loading-state"><span class="spinner"></span> Loading profile…</div></div>`; return; }
+        if (!soft) openLoginModal({ next: path });
+        showView('landing'); renderLanding(user); return;
+      }
       showView('profile'); Student.renderProfile(user, { soft: soft && !routeChanged });
     } else {
       showView('landing'); renderLanding(user);
@@ -389,51 +402,55 @@
       const act = btn.dataset.hp;
       const id = btn.dataset.id;
 
-      if (act === 'close-panel') {
-        clearHomePlayer();
-        homeState.courseId = null;
-        renderLanding(user);
-      } else if (act === 'upload' && user.role === 'admin') {
-        Admin.openVideoModal(null, course.id);
-      } else if (act === 'edit' && user.role === 'admin') {
-        Admin.openVideoModal(Store.getVideo(id));
-      } else if (act === 'delete' && user.role === 'admin') {
-        const v = Store.getVideo(id);
-        if (!v) return;
-        const ok = await confirmDialog(`Delete "${v.title}" and remove its uploaded video file?`, { title: 'Delete video', danger: true, okText: 'Delete' });
-        if (ok) {
-          if (homeState.currentVideoId === id) clearHomePlayer();
-          Store.deleteVideo(id);
-          toast('Video deleted.', 'info');
-        }
-      } else if (act === 'move-up' && user.role === 'admin') {
-        Store.moveVideo(id, -1);
-      } else if (act === 'move-down' && user.role === 'admin') {
-        Store.moveVideo(id, 1);
-      } else if (act === 'watch') {
-        const v = Store.getVideo(id);
-        if (!v || !Auth.canAccessVideo(user, v)) {
-          Student.openPayToUnlockModal(course, user);
-          return;
-        }
-        homeState.currentVideoId = id;
-        renderHomePlaylist(user, true);
-      } else if (act === 'locked') {
-        Student.openPayToUnlockModal(course, user);
-      } else if (act === 'close-player') {
-        clearHomePlayer();
-        renderHomePlaylist(user, false);
-      } else if (act === 'complete' && homeState.currentVideoId) {
-        const done = Store.toggleProgress(user.id, homeState.currentVideoId);
-        toast(done ? 'Video marked complete!' : 'Marked as not complete.', done ? 'success' : 'info', 2000);
-      } else if (act === 'prev' || act === 'next') {
-        const list = Auth.accessibleVideos(user, course);
-        const i = list.findIndex(x => x.id === homeState.currentVideoId);
-        const target = list[i + (act === 'next' ? 1 : -1)];
-        if (target) {
-          homeState.currentVideoId = target.id;
+      try {
+        if (act === 'close-panel') {
+          clearHomePlayer();
+          homeState.courseId = null;
+          renderLanding(user);
+        } else if (act === 'upload' && user.role === 'admin') {
+          Admin.openVideoModal(null, course.id);
+        } else if (act === 'edit' && user.role === 'admin') {
+          Admin.openVideoModal(Store.getVideo(id));
+        } else if (act === 'delete' && user.role === 'admin') {
+          const v = Store.getVideo(id);
+          if (!v) return;
+          const ok = await confirmDialog(`Delete "${v.title}" and remove its uploaded video file?`, { title: 'Delete video', danger: true, okText: 'Delete' });
+          if (ok) {
+            if (homeState.currentVideoId === id) clearHomePlayer();
+            await Store.deleteVideo(id);
+            toast('Video deleted.', 'info');
+          }
+        } else if (act === 'move-up' && user.role === 'admin') {
+          await Store.moveVideo(id, -1);
+        } else if (act === 'move-down' && user.role === 'admin') {
+          await Store.moveVideo(id, 1);
+        } else if (act === 'watch') {
+          const v = Store.getVideo(id);
+          if (!v || !Auth.canAccessVideo(user, v)) {
+            Student.openPayToUnlockModal(course, user);
+            return;
+          }
+          homeState.currentVideoId = id;
           renderHomePlaylist(user, true);
+        } else if (act === 'locked') {
+          Student.openPayToUnlockModal(course, user);
+        } else if (act === 'close-player') {
+          clearHomePlayer();
+          renderHomePlaylist(user, false);
+        } else if (act === 'complete' && homeState.currentVideoId) {
+          const done = await Store.toggleProgress(user.id, homeState.currentVideoId);
+          toast(done ? 'Video marked complete!' : 'Marked as not complete.', done ? 'success' : 'info', 2000);
+        } else if (act === 'prev' || act === 'next') {
+          const list = Auth.accessibleVideos(user, course);
+          const i = list.findIndex(x => x.id === homeState.currentVideoId);
+          const target = list[i + (act === 'next' ? 1 : -1)];
+          if (target) {
+            homeState.currentVideoId = target.id;
+            renderHomePlaylist(user, true);
+          }
         }
+      } catch (err) {
+        toast(err.message || 'Could not complete action.', 'error');
       }
     });
 
@@ -460,7 +477,7 @@
       const row = e.target.closest('tr[data-drag-idx]');
       if (row) row.classList.remove('drag-over');
     });
-    panel.addEventListener('drop', e => {
+    panel.addEventListener('drop', async e => {
       const row = e.target.closest('tr[data-drag-idx]');
       if (!row || homeState.dragIdx < 0 || !Auth.isAdmin()) return;
       e.preventDefault();
@@ -469,8 +486,12 @@
       homeState.dragIdx = -1;
       $$('tr.drag-over, tr.dragging', panel).forEach(r => r.classList.remove('drag-over', 'dragging'));
       if (homeState.courseId && from !== to) {
-        Store.reorderVideo(homeState.courseId, from, to);
-        toast('Video order updated.', 'success', 1600);
+        try {
+          await Store.reorderVideo(homeState.courseId, from, to);
+          toast('Video order saved.', 'success', 1600);
+        } catch (err) {
+          toast(err.message || 'Could not reorder videos.', 'error');
+        }
       }
     });
     panel.addEventListener('dragend', () => {
@@ -499,6 +520,14 @@
 
     const list = Store.listPlaylists();
     const grid = $('#featured-grid');
+    if (!list.length) {
+      const st = Store.getStatus();
+      grid.innerHTML = st.loading
+        ? `<div class="loading-state" style="grid-column:1/-1"><span class="spinner"></span> Loading courses…</div>`
+        : `<div class="empty" style="grid-column:1/-1">${icon('music')}<p>${st.error ? esc(st.error) : 'No courses found yet. Run schema.sql in Supabase SQL Editor.'}</p></div>`;
+      renderHomePlaylist(user, false);
+      return;
+    }
     const isAdmin = user && user.role === 'admin';
     const isStudent = user && user.role === 'student';
 
@@ -510,9 +539,9 @@
       const lockChip = isAdmin
         ? `<span class="badge badge-amber no-dot lock-chip">Manage</span>`
         : acc.state === 'full' ? `<span class="badge badge-ok lock-chip">${icon('unlock')} Unlocked</span>`
-        : acc.state === 'partial' ? `<span class="badge badge-info lock-chip">${acc.unlocked}/${acc.total} unlocked</span>`
-        : acc.state === 'awaiting' ? `<span class="badge badge-warn lock-chip">${icon('lock')} Pending payment</span>`
-        : `<span class="badge badge-muted lock-chip">${icon('lock')} Locked</span>`;
+          : acc.state === 'partial' ? `<span class="badge badge-info lock-chip">${acc.unlocked}/${acc.total} unlocked</span>`
+            : acc.state === 'awaiting' ? `<span class="badge badge-warn lock-chip">${icon('lock')} Pending payment</span>`
+              : `<span class="badge badge-muted lock-chip">${icon('lock')} Locked</span>`;
 
       const action = isAdmin
         ? `<span class="btn ${selected ? 'btn-ok' : 'btn-primary'}">${icon('film')} ${selected ? 'Viewing playlist' : 'Open playlist & upload'}</span>`
@@ -654,14 +683,14 @@
             <td data-label="Video title"><strong>${esc(v.title)}</strong></td>
             <td data-label="Status">
               ${!canPlay ? `<span class="badge badge-muted">${icon('lock')} Locked</span>`
-                : isPlaying ? `<span class="badge badge-amber">Now playing</span>`
-                : done ? `<span class="badge badge-ok">Completed</span>`
+            : isPlaying ? `<span class="badge badge-amber">Now playing</span>`
+              : done ? `<span class="badge badge-ok">Completed</span>`
                 : `<span class="badge badge-info">Ready</span>`}
             </td>
             <td class="actions">
               ${canPlay
-                ? `<button class="btn btn-sm ${isPlaying ? 'btn-ok' : 'btn-primary'}" type="button" data-hp="watch" data-id="${esc(v.id)}">${icon('play')} ${isPlaying ? 'Playing' : 'Watch'}</button>`
-                : `<button class="btn btn-sm btn-bkash" type="button" data-hp="locked">${icon('lock')} Pay to unlock</button>`}
+            ? `<button class="btn btn-sm ${isPlaying ? 'btn-ok' : 'btn-primary'}" type="button" data-hp="watch" data-id="${esc(v.id)}">${icon('play')} ${isPlaying ? 'Playing' : 'Watch'}</button>`
+            : `<button class="btn btn-sm btn-bkash" type="button" data-hp="locked">${icon('lock')} Pay to unlock</button>`}
             </td>
           </tr>`;
       }).join('');
@@ -689,10 +718,10 @@
       return;
     }
     card.hidden = false;
-    const key = `${v.id}|${v.fileId}`;
+    const key = `${v.id}|${v.videoUrl}`;
     if (homeState.renderedKey !== key) {
       homeState.renderedKey = key;
-      mountBlobPlayer(slot, v.fileId, v.title);
+      mountVideoPlayer(slot, v.videoUrl, v.title);
     }
     const playable = Auth.accessibleVideos(user, course);
     const idx = playable.findIndex(x => x.id === v.id);
@@ -765,15 +794,19 @@
       onMount: (el, api) => {
         el.querySelector('[data-copy-number]').addEventListener('click', () => copyText(s.bkashNumber));
         const form = el.querySelector('#bkash-form');
-        form.addEventListener('submit', e => {
+        const submitBtn = form.querySelector('button[type="submit"]');
+        form.addEventListener('submit', async e => {
           e.preventDefault();
           const err = el.querySelector('#bkash-error');
           const data = readForm(form);
           err.hidden = true;
+          const origHTML = submitBtn.innerHTML;
           try {
             if (!data.confirm) throw new Error('Please confirm that you have sent the money.');
             if (!data.requestedPlaylists.length && playlists.length) throw new Error('Choose at least one course (gitStrum101 or gitStrum220).');
-            const req = Store.createRequest(Object.assign(data, { userId: student ? student.id : '' }));
+            submitBtn.disabled = true;
+            submitBtn.innerHTML = `<span class="spinner"></span> Submitting to Supabase…`;
+            const req = await Store.createRequest(Object.assign(data, { userId: student ? student.id : '' }));
             api.setBody(`
               <div class="success-panel">
                 <div class="big-ico">${icon('check')}</div>
@@ -783,8 +816,10 @@
                 <button class="btn btn-primary" type="button" data-done>Done</button>
               </div>`);
             api.el.querySelector('[data-done]').addEventListener('click', () => api.close());
-            toast('Payment proof submitted — we will verify it shortly.', 'success');
+            toast('Payment proof submitted — synced for admin review.', 'success');
           } catch (ex) {
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = origHTML;
             err.textContent = ex.message; err.hidden = false;
             err.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
           }
@@ -809,7 +844,7 @@
           <label class="field"><span>Password</span>
             <div class="input-group"><input name="password" type="password" autocomplete="current-password" required>
             <button class="icon-btn" type="button" data-toggle-pw aria-label="Show password">${icon('eye')}</button></div></label>
-          <label class="check"><input type="checkbox" name="remember"> <span>Keep me signed in on this device</span></label>
+          <label class="check"><input type="checkbox" name="remember" checked> <span>Keep me signed in on this device</span></label>
           <div class="form-error" id="login-error" hidden></div>
           <button class="btn btn-primary btn-block" type="submit">${icon('key')} Log in</button>
           <p class="small muted" style="text-align:center;margin:0">New student? <button class="link-btn" type="button" data-to-bkash>Enroll with bKash</button> to get your Login ID.</p>
@@ -818,14 +853,23 @@
       onMount: (el, api) => {
         const form = el.querySelector('#login-form');
         const pw = form.elements.password;
+        const submitBtn = form.querySelector('button[type="submit"]');
         el.querySelector('[data-toggle-pw]').addEventListener('click', () => { pw.type = pw.type === 'password' ? 'text' : 'password'; });
         el.querySelector('[data-to-bkash]').addEventListener('click', () => { api.close(); openBkashModal(); });
-        form.addEventListener('submit', e => {
+        form.addEventListener('submit', async e => {
           e.preventDefault();
           const d = readForm(form);
           const err = el.querySelector('#login-error');
-          const res = Auth.login(d.loginId, pw.value, d.remember);
-          if (!res.ok) { err.textContent = res.error; err.hidden = false; pw.select(); return; }
+          err.hidden = true;
+          const origHTML = submitBtn.innerHTML;
+          submitBtn.disabled = true;
+          submitBtn.innerHTML = `<span class="spinner"></span> Signing in…`;
+          const res = await Auth.login(d.loginId, pw.value, d.remember);
+          if (!res.ok) {
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = origHTML;
+            err.textContent = res.error; err.hidden = false; pw.select(); return;
+          }
           api.close();
           toast(`Welcome, ${res.user.displayName}!`, 'success');
           const next = opts.next && !(opts.next.startsWith('/admin') && res.user.role !== 'admin') ? opts.next : (res.user.role === 'admin' ? '/admin' : '/dashboard');
@@ -856,10 +900,11 @@
     'dismiss-announcement': () => {
       sessionStorage.setItem('gitstrum_ann_dismissed', Store.getSettings().announcement.updatedAt);
       $('#announcement').hidden = true;
-    }
+    },
+    'retry-sync': () => { Store.sync({ reason: 'retry' }); }
   };
 
-  function init() {
+  async function init() {
     document.getElementById('year').textContent = new Date().getFullYear();
 
     document.addEventListener('click', e => {
@@ -908,15 +953,15 @@
 
     window.addEventListener('hashchange', () => render(false));
 
-    // Re-render whenever data changes (this tab or another tab) so that admin
-    // permission changes take effect in the student view immediately.
+    // Re-render live whenever Supabase data changes (local mutation, Realtime, or tab focus)
     Store.on((type, detail) => {
+      if (type === 'status') { renderSyncBanner(detail); return; }
       if (type === 'error') { toast(detail.message, 'error', 7000); return; }
       if (type === 'change') render(true);
     });
 
-    if (!Store.isPersistent()) toast('Browser storage is blocked — changes will not be saved. Use Admin → Backup to export.', 'warn', 8000);
     render(false);
+    await Store.init();
     setTimeout(maybeAnnouncementPopup, 600);
   }
 
@@ -924,7 +969,7 @@
     $, $$, esc, icon, illus, fmtDate, fmtDateTime, money, initials, fmtBytes, parseDuration, totalDuration,
     statusBadge, STATUS, readForm, copyText, downloadFile, brandMarkup,
     toast, openModal, closeAllModals, confirm: confirmDialog,
-    playerHTML, wirePlayer, mountBlobPlayer, revokePlayerBlob,
+    playerHTML, wirePlayer, mountVideoPlayer, revokePlayerBlob,
     navigate, render, currentPath,
     openBkashModal, openLoginModal, logout, init
   };

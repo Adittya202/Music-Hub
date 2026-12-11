@@ -1,28 +1,17 @@
 /* ==========================================================================
    gitStrum club — js/auth.js
    --------------------------------------------------------------------------
-   AUTHENTICATION + PERMISSIONS.
-   - Login / logout and the current session (sessionStorage by default,
-     localStorage when "Keep me signed in" is ticked).
-   - The single source of truth for "can this user watch this video?".
-     Every view (landing, dashboard, admin preview) asks Auth, never decides
-     on its own.
-
-   ACCESS RULE for students:
-     payment is ACTIVE (status 'paid' — lifetime access once approved)
-     AND ( playlist is granted  -> every lesson in it, incl. future ones
-           OR the single lesson is granted )
-   Admins can see everything.
-
-   NOTE: this is a static, browser-only app. These checks control what the UI
-   renders (locked lessons never get their URL placed in the page), but a
-   determined user with DevTools can read localStorage. For real protection of
-   paid videos, serve them through signed/expiring URLs from your host/CDN.
+   AUTHENTICATION + PERMISSIONS:
+     - Uses localStorage ONLY for the active browser login session token
+       (`gitstrum_session`), so refreshing keeps the student/admin logged in.
+     - Refreshes user records from Supabase on login so accounts newly
+       approved on another device can sign in immediately.
+     - Single source of truth for course & video permissions.
    ========================================================================== */
 (function (global) {
   'use strict';
 
-  const SESSION_KEY = 'gitstrum_club_session';
+  const SESSION_KEY = 'gitstrum_session';
   const MAX_ATTEMPTS = 5;
   const LOCK_MS = 30 * 1000;
   let failedAttempts = 0;
@@ -30,22 +19,35 @@
 
   function readSession() {
     try {
-      return JSON.parse(sessionStorage.getItem(SESSION_KEY) || localStorage.getItem(SESSION_KEY) || 'null');
+      return JSON.parse(localStorage.getItem(SESSION_KEY) || sessionStorage.getItem(SESSION_KEY) || 'null');
     } catch (e) { return null; }
   }
   function writeSession(data, remember) {
     clearSession();
-    try { (remember ? localStorage : sessionStorage).setItem(SESSION_KEY, JSON.stringify(data)); } catch (e) { /* storage blocked */ }
+    try {
+      // Default to localStorage (`gitstrum_session`) so page reloads keep session;
+      // fall back to sessionStorage if localStorage is blocked.
+      (remember === false ? sessionStorage : localStorage).setItem(SESSION_KEY, JSON.stringify(data));
+    } catch (e) {
+      try { sessionStorage.setItem(SESSION_KEY, JSON.stringify(data)); } catch (_) { /* ignore */ }
+    }
   }
   function clearSession() {
-    try { sessionStorage.removeItem(SESSION_KEY); localStorage.removeItem(SESSION_KEY); } catch (e) { /* ignore */ }
+    try { localStorage.removeItem(SESSION_KEY); sessionStorage.removeItem(SESSION_KEY); } catch (e) { /* ignore */ }
   }
 
   const Auth = {
-    /** Attempt a login. Returns { ok, user } or { ok:false, error }. */
-    login(loginId, password, remember) {
+    SESSION_KEY,
+
+    /** Async login against Supabase user records. Returns { ok, user } or { ok:false, error }. */
+    async login(loginId, password, remember) {
       if (Date.now() < lockedUntil) {
         return { ok: false, error: `Too many failed attempts. Try again in ${Math.ceil((lockedUntil - Date.now()) / 1000)} seconds.` };
+      }
+      try {
+        await Store.refreshUsers();
+      } catch (err) {
+        return { ok: false, error: err.message || 'Could not reach Supabase to verify login.' };
       }
       const user = Store.findUserByLoginId(loginId);
       if (!user || !Store.verifyPassword(user, password)) {
@@ -54,25 +56,29 @@
         return { ok: false, error: 'Incorrect Login ID or password.' };
       }
       failedAttempts = 0;
-      writeSession({ userId: user.id, at: Date.now() }, !!remember);
+      writeSession({ userId: user.id, role: user.role, at: Date.now() }, remember !== false);
       Store.touchLogin(user.id);
       return { ok: true, user };
     },
 
     logout() { clearSession(); },
 
-    /** Current user object (fresh from the store) or null. */
+    /** Current user from synchronized Store cache, or null. */
     currentUser() {
       const s = readSession();
       if (!s || !s.userId) return null;
+      const st = Store.getStatus();
       const u = Store.getUser(s.userId);
-      if (!u) { clearSession(); return null; }
+      if (!u) {
+        // Only clear session if Supabase has finished loading and user truly doesn't exist
+        if (st.ready) clearSession();
+        return null;
+      }
       return u;
     },
     isAdmin(u) { u = u || this.currentUser(); return !!u && u.role === 'admin'; },
 
-    /* ---------------- Payment ---------------- */
-    /** Effective status: 'paid' (lifetime access) or 'pending'. */
+    /* ---------------- Payment (lifetime access once paid) ---------------- */
     paymentStatus(user) {
       if (!user) return 'pending';
       if (user.role === 'admin') return 'paid';
@@ -81,7 +87,7 @@
     },
     isPaymentActive(user) { return this.paymentStatus(user) === 'paid'; },
 
-    /* ---------------- Grants (ignoring payment) ---------------- */
+    /* ---------------- Grants ---------------- */
     hasPlaylistGrant(user, playlistId) { return !!user && user.permissions.playlists.includes(playlistId); },
     hasVideoGrant(user, video) {
       if (!user || !video) return false;
@@ -99,15 +105,10 @@
       if (user.role === 'admin') return true;
       return this.isPaymentActive(user) && this.hasPlaylistGrant(user, playlist.id);
     },
-    /** Videos of a playlist this user may play (in playlist order). */
     accessibleVideos(user, playlist) {
       return Store.listVideos(playlist.id).filter(v => this.canAccessVideo(user, v));
     },
 
-    /**
-     * Summary used by the dashboard and landing cards:
-     *  state: 'full' | 'partial' | 'awaiting' (granted but payment not active) | 'locked'
-     */
     playlistAccess(user, playlist) {
       const videos = Store.listVideos(playlist.id);
       const total = videos.length;
@@ -122,15 +123,14 @@
       return { state, total, granted, unlocked, fullGrant };
     },
 
-    /** Human explanation of why a lesson is locked (null when it is not). */
     lockReason(user, video) {
-      if (!user) return 'Log in to watch this lesson.';
+      if (!user) return 'Log in to watch this video.';
       if (this.canAccessVideo(user, video)) return null;
       const status = this.paymentStatus(user);
       if (this.hasVideoGrant(user, video) && status === 'pending') {
         return 'Unlocked for you — waiting for your bKash payment to be verified.';
       }
-      return 'Not in your plan yet. Ask the admin to unlock this lesson.';
+      return 'Not in your plan yet. Pay via bKash to unlock.';
     }
   };
 

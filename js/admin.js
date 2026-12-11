@@ -1,11 +1,11 @@
 /* ==========================================================================
    gitStrum club — js/admin.js
    --------------------------------------------------------------------------
-   SIMPLE SINGLE-PAGE ADMIN PANEL:
-     - Header actions : Site Settings (modal) + Export JSON
-     - Section 1      : bKash Payment Requests (approve / reject / delete)
+   SIMPLE SINGLE-PAGE ADMIN PANEL (Supabase-backed):
+     - Header actions : Sync now, Site Settings (modal), Export JSON
+     - Section 1      : bKash Payment Requests (live synced, approve / reject)
      - Section 2      : Enrolled Students & Courses (name, enrolled courses,
-                        payment status, Permissions toggle, Edit, Add, Delete)
+                        payment status, Access toggle, Edit, Add, Delete)
      - Exports Admin.openVideoModal for uploading/editing videos directly
        inside the gitStrum101 & gitStrum220 playlists on the Home page.
    ========================================================================== */
@@ -13,7 +13,7 @@
   'use strict';
 
   const {
-    $, $$, esc, icon, illus, fmtDate, fmtDateTime, money, fmtBytes,
+    $, $$, esc, icon, illus, fmtDateTime, money, fmtBytes,
     statusBadge, readForm, copyText, downloadFile, toast, openModal, confirm,
     playerHTML, wirePlayer
   } = UI;
@@ -33,6 +33,7 @@
     }
 
     const s = Store.getSettings();
+    const st = Store.getStatus();
     const newReqs = Store.listRequests('new');
     const allReqs = Store.listRequests('all');
     const visibleReqs = state.reqFilter === 'new' ? newReqs : allReqs;
@@ -64,7 +65,7 @@
           <td class="actions">
             ${r.status === 'new' ? `
               <button class="btn btn-sm btn-ok" type="button" data-adm="approve-req" data-id="${esc(r.id)}">${icon('check')} Approve</button>
-              <button class="btn btn-sm btn-danger" type="button" data-adm="reject-req" data-id="${esc(r.id)}">${icon('x')}</button>
+              <button class="btn btn-sm btn-danger" type="button" title="Reject request" data-adm="reject-req" data-id="${esc(r.id)}">${icon('x')}</button>
             ` : `
               <button class="icon-btn sm danger" type="button" title="Delete request" data-adm="del-req" data-id="${esc(r.id)}">${icon('trash')}</button>
             `}
@@ -105,11 +106,12 @@
       <div class="page container">
         <header class="page-head">
           <div>
-            <p class="kicker">Admin panel</p>
+            <p class="kicker">Admin panel ${st.realtime ? '· <span style="color:var(--ok)">Live sync</span>' : ''}</p>
             <h1>${esc(s.schoolName)} Overview</h1>
             <p class="muted">Review bKash requests, manage enrolled students &amp; courses, or open <strong>Home</strong> to upload and arrange course videos.</p>
           </div>
           <div class="row">
+            <button class="btn btn-sm" type="button" data-adm="refresh" ${st.syncing ? 'disabled' : ''}>${st.syncing ? '<span class="spinner"></span> Syncing…' : `${icon('down')} Refresh`}</button>
             <button class="btn btn-sm" type="button" data-adm="site-settings">${icon('sliders')} Site settings</button>
             <button class="btn btn-sm btn-primary" type="button" data-adm="export">${icon('download')} Export JSON</button>
           </div>
@@ -125,13 +127,15 @@
                 <button class="chip${state.reqFilter === 'all' ? ' active' : ''}" type="button" data-adm="req-filter" data-filter="all">All (${allReqs.length})</button>
               </div>
             </div>
-            ${visibleReqs.length ? `
-              <div class="table-wrap">
-                <table class="table stack-sm">
-                  <thead><tr><th>Applicant</th><th>Course</th><th>bKash TrxID</th><th>Status</th><th style="text-align:right">Actions</th></tr></thead>
-                  <tbody>${reqRows}</tbody>
-                </table>
-              </div>` : `<div class="empty">${icon('check')}<p>No ${state.reqFilter === 'new' ? 'pending ' : ''}bKash payment requests.</p></div>`}
+            ${st.loading && !st.ready ? `<div class="loading-state"><span class="spinner"></span> Loading requests from Supabase…</div>`
+              : visibleReqs.length ? `
+                <div class="table-wrap">
+                  <table class="table stack-sm">
+                    <thead><tr><th>Applicant</th><th>Course</th><th>bKash TrxID</th><th>Status</th><th style="text-align:right">Actions</th></tr></thead>
+                    <tbody>${reqRows}</tbody>
+                  </table>
+                </div>`
+              : `<div class="empty">${icon('check')}<p>No ${state.reqFilter === 'new' ? 'pending ' : ''}bKash payment requests.</p></div>`}
           </article>
 
           <!-- Enrolled Students & Courses -->
@@ -140,13 +144,15 @@
               <h3 style="margin:0">${icon('users')} Enrolled Students (${students.length})</h3>
               <button class="btn btn-sm btn-primary" type="button" data-adm="new-student">${icon('plus')} Add student</button>
             </div>
-            ${students.length ? `
-              <div class="table-wrap">
-                <table class="table stack-sm">
-                  <thead><tr><th>Student</th><th>Enrolled courses</th><th>Payment status</th><th style="text-align:right">Actions</th></tr></thead>
-                  <tbody>${stuRows}</tbody>
-                </table>
-              </div>` : `<div class="empty">${icon('users')}<p>No students enrolled yet.</p></div>`}
+            ${st.loading && !st.ready ? `<div class="loading-state"><span class="spinner"></span> Loading students from Supabase…</div>`
+              : students.length ? `
+                <div class="table-wrap">
+                  <table class="table stack-sm">
+                    <thead><tr><th>Student</th><th>Enrolled courses</th><th>Payment status</th><th style="text-align:right">Actions</th></tr></thead>
+                    <tbody>${stuRows}</tbody>
+                  </table>
+                </div>`
+              : `<div class="empty">${icon('users')}<p>No students enrolled yet.</p></div>`}
           </article>
         </div>
       </div>`;
@@ -160,7 +166,10 @@
       const id = btn.dataset.id;
 
       try {
-        if (act === 'site-settings') openSiteSettingsModal();
+        if (act === 'refresh') {
+          const ok = await Store.sync({ reason: 'manual' });
+          if (ok) toast('Synced latest data from Supabase.', 'success', 1800);
+        } else if (act === 'site-settings') openSiteSettingsModal();
         else if (act === 'export') {
           downloadFile(`gitstrum-club-backup-${Store.todayISO()}.json`, Store.exportJSON());
           toast('JSON backup downloaded.', 'success');
@@ -171,7 +180,7 @@
         else if (act === 'reject-req') openRejectModal(id);
         else if (act === 'del-req') {
           const ok = await confirm('Delete this payment request record?', { title: 'Delete request', danger: true, okText: 'Delete' });
-          if (ok) { Store.deleteRequest(id); toast('Request deleted.', 'info'); }
+          if (ok) { await Store.deleteRequest(id); toast('Request deleted.', 'info'); }
         } else if (act === 'copy-trx') copyText(btn.dataset.val || '');
 
         else if (act === 'new-student') openStudentModal();
@@ -181,7 +190,7 @@
           const u = Store.getUser(id);
           if (!u) return;
           const ok = await confirm(`Delete student "${u.name}" (${u.loginId})?`, { title: 'Delete student', danger: true, okText: 'Delete' });
-          if (ok) { Store.deleteUser(id); toast('Student deleted.', 'info'); }
+          if (ok) { await Store.deleteUser(id); toast('Student deleted.', 'info'); }
         }
       } catch (err) {
         toast(err.message || 'Action failed.', 'error');
@@ -196,6 +205,7 @@
   function openVideoModal(video, defaultPlaylistId) {
     const isEdit = !!video;
     const courses = Store.listPlaylists();
+    if (!courses.length) { toast('Courses are not loaded yet.', 'warn'); return; }
     const targetPl = video ? video.playlistId : (defaultPlaylistId || courses[0].id);
     let previewBlobUrl = null;
 
@@ -204,9 +214,12 @@
       title: isEdit ? video.title : 'Upload course video',
       size: 'md',
       onClose: () => {
+        const ps = $('#v-preview-slot');
+        if (ps) ps.innerHTML = '';
         if (previewBlobUrl) {
-          URL.revokeObjectURL(previewBlobUrl);
+          const toRevoke = previewBlobUrl;
           previewBlobUrl = null;
+          setTimeout(() => URL.revokeObjectURL(toRevoke), 500);
         }
       },
       body: `
@@ -221,7 +234,7 @@
             <span class="field-label">${isEdit ? 'Replace video file <small class="faint">(optional)</small>' : 'Upload video from your computer <b class="req">*</b>'}</span>
             <div class="dropzone stack">
               <input type="file" id="v-file" accept="video/*" ${isEdit ? '' : 'required'}>
-              <span class="small muted" id="v-file-meta">${isEdit ? `Current file: <strong>${esc(video.fileName)}</strong> (${fmtBytes(video.fileSize || 0)})` : 'Choose an MP4 or WebM file directly from your computer.'}</span>
+              <span class="small muted" id="v-file-meta">${isEdit ? `Current file: <strong>${esc(video.fileName || 'Uploaded video')}</strong> (${fmtBytes(video.fileSize || 0)})` : 'Choose an MP4 or WebM file directly from your computer.'}</span>
             </div>
           </div>
           <div class="preview-slot" id="v-preview-slot"></div>
@@ -263,22 +276,23 @@
           if (!d.title) { err.textContent = 'Please enter a video title.'; err.hidden = false; return; }
           if (!isEdit && !file) { err.textContent = 'Please choose a video file from your computer.'; err.hidden = false; return; }
 
+          const origHTML = submitBtn.innerHTML;
           submitBtn.disabled = true;
-          submitBtn.textContent = 'Saving video…';
+          submitBtn.innerHTML = `<span class="spinner"></span> ${file ? 'Uploading to Supabase…' : 'Saving…'}`;
           try {
             if (isEdit) {
               await Store.updateVideo(video.id, { playlistId: d.playlistId, title: d.title, file: file || null });
               toast('Video updated.', 'success');
             } else {
               await Store.createVideo({ playlistId: d.playlistId, title: d.title, file });
-              toast('Video uploaded successfully.', 'success');
+              toast('Video uploaded to Supabase.', 'success');
             }
             api.close();
           } catch (ex) {
             err.textContent = ex.message || 'Could not save video.';
             err.hidden = false;
             submitBtn.disabled = false;
-            submitBtn.innerHTML = `${icon('upload')} ${isEdit ? 'Save changes' : 'Upload video'}`;
+            submitBtn.innerHTML = origHTML;
           }
         });
       }
@@ -327,6 +341,7 @@
             <label class="field full"><span>Announcement text</span><textarea name="annText" rows="2">${esc(a.text || '')}</textarea></label>
           </fieldset>
 
+          <div class="form-error" id="set-err" hidden></div>
           <div class="modal-actions">
             <button class="btn btn-ghost" type="button" data-close>Cancel</button>
             <button class="btn btn-primary" type="submit">${icon('check')} Save settings</button>
@@ -334,11 +349,17 @@
         </form>`,
       onMount: (el, api) => {
         el.querySelector('[data-close]').onclick = () => api.close();
-        $('#settings-form', el).addEventListener('submit', e => {
+        const form = $('#settings-form', el);
+        const btn = form.querySelector('button[type="submit"]');
+        form.addEventListener('submit', async e => {
           e.preventDefault();
-          const d = readForm(e.target);
+          const d = readForm(form);
+          const err = $('#set-err', el);
+          err.hidden = true;
+          const orig = btn.innerHTML;
+          btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> Saving…`;
           try {
-            Store.updateSettings({
+            await Store.updateSettings({
               schoolName: d.schoolName,
               tagline: d.tagline,
               heroTitle: d.heroTitle,
@@ -351,10 +372,12 @@
               paymentNote: d.paymentNote,
               announcement: { enabled: !!d.annEnabled, text: d.annText }
             });
-            toast('Site settings saved.', 'success');
+            toast('Site settings saved to Supabase.', 'success');
             api.close();
           } catch (ex) {
-            toast(ex.message || 'Could not save settings.', 'error');
+            btn.disabled = false; btn.innerHTML = orig;
+            err.textContent = ex.message || 'Could not save settings.';
+            err.hidden = false;
           }
         });
       }
@@ -413,7 +436,7 @@
 
           ${isEdit ? '' : `
             <div class="field full">
-              <span class="field-label">Enrolled courses</span>
+              <span class="field-label">Enrolled courses (lifetime access)</span>
               <div class="check-list">
                 ${courses.map(p => `<label class="check-tile"><input type="checkbox" name="playlists[]" value="${esc(p.id)}"> ${esc(p.title)}</label>`).join('')}
               </div>
@@ -431,11 +454,15 @@
         $('#stu-gen-pw', el).onclick = () => { $('#stu-pw', el).value = Store.generatePassword(10); };
         el.querySelector('[data-close]').onclick = () => api.close();
 
-        $('#student-form', el).addEventListener('submit', e => {
+        const form = $('#student-form', el);
+        const btn = form.querySelector('button[type="submit"]');
+        form.addEventListener('submit', async e => {
           e.preventDefault();
-          const d = readForm(e.target);
+          const d = readForm(form);
           const err = $('#stu-err', el);
           err.hidden = true;
+          const orig = btn.innerHTML;
+          btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> Saving…`;
           const payment = {
             status: d.payStatus,
             trxId: d.trxId,
@@ -446,11 +473,11 @@
             if (isEdit) {
               const patch = { loginId: d.loginId, name: d.name, phone: d.phone, payment };
               if (d.password) patch.password = d.password;
-              Store.updateUser(user.id, patch);
+              await Store.updateUser(user.id, patch);
               toast('Student updated.', 'success');
               api.close();
             } else {
-              const created = Store.createUser({
+              const created = await Store.createUser({
                 loginId: d.loginId, password: d.password, name: d.name, phone: d.phone,
                 payment, permissions: { playlists: d.playlists || [], videos: [] }
               });
@@ -472,6 +499,7 @@
               api.el.querySelector('[data-done]').onclick = () => api.close();
             }
           } catch (ex) {
+            btn.disabled = false; btn.innerHTML = orig;
             err.textContent = ex.message;
             err.hidden = false;
           }
@@ -494,7 +522,6 @@
           if (!u) { api.close(); return; }
           const eff = Auth.paymentStatus(u);
           const courses = Store.listPlaylists();
-          const s = Store.getSettings();
 
           const payAlert = eff !== 'paid' ? `
             <div class="callout warn" style="margin-bottom:1rem">
@@ -550,24 +577,37 @@
           el.querySelector('[data-close]').onclick = () => api.close();
           const markBtn = $('#perm-mark-paid', el);
           if (markBtn) {
-            markBtn.onclick = () => {
-              Store.updateUser(u.id, {
-                payment: {
-                  status: 'paid',
-                  lastPaymentDate: u.payment.lastPaymentDate || Store.todayISO()
-                }
-              });
-              toast('Approved for lifetime access.', 'success', 2000);
-              draw();
+            markBtn.onclick = async () => {
+              markBtn.disabled = true;
+              markBtn.innerHTML = `<span class="spinner"></span> Approving…`;
+              try {
+                await Store.updateUser(u.id, {
+                  payment: { status: 'paid', lastPaymentDate: u.payment.lastPaymentDate || Store.todayISO() }
+                });
+                toast('Approved for lifetime access.', 'success', 2000);
+                draw();
+              } catch (ex) {
+                toast(ex.message || 'Could not update payment.', 'error');
+                draw();
+              }
             };
           }
         }
 
-        el.addEventListener('change', e => {
+        el.addEventListener('change', async e => {
           const plId = e.target.dataset.permPl;
           const vId = e.target.dataset.permV;
-          if (plId) { Store.setPlaylistAccess(userId, plId, e.target.checked); draw(); }
-          else if (vId) { Store.setVideoAccess(userId, vId, e.target.checked); draw(); }
+          if (!plId && !vId) return;
+          e.target.disabled = true;
+          try {
+            if (plId) await Store.setPlaylistAccess(userId, plId, e.target.checked);
+            else if (vId) await Store.setVideoAccess(userId, vId, e.target.checked);
+            toast('Permissions saved.', 'success', 1500);
+          } catch (ex) {
+            toast(ex.message || 'Could not save permission.', 'error');
+          } finally {
+            draw();
+          }
         });
         draw();
       }
@@ -624,6 +664,7 @@
         </form>`,
       onMount: (el, api) => {
         const form = $('#approve-form', el);
+        const btn = form.querySelector('button[type="submit"]');
         $$('input[name="mode"]', form).forEach(radio => {
           radio.addEventListener('change', () => {
             const isNew = radio.value === 'new' && radio.checked;
@@ -634,13 +675,15 @@
         $('#app-gen', el).onclick = () => { $('#app-pw', el).value = Store.generatePassword(10); };
         el.querySelector('[data-close]').onclick = () => api.close();
 
-        form.addEventListener('submit', e => {
+        form.addEventListener('submit', async e => {
           e.preventDefault();
           const d = readForm(form);
           const err = $('#app-err', el);
           err.hidden = true;
+          const orig = btn.innerHTML;
+          btn.disabled = true; btn.innerHTML = `<span class="spinner"></span> Approving…`;
           try {
-            const res = Store.approveRequest(reqId, {
+            const res = await Store.approveRequest(reqId, {
               mode: d.mode, loginId: d.loginId, password: d.password, userId: d.userId,
               playlists: d.playlists || []
             });
@@ -666,6 +709,7 @@
             $('#copy-sms', api.el).onclick = () => copyText(smsText);
             api.el.querySelector('[data-done]').onclick = () => api.close();
           } catch (ex) {
+            btn.disabled = false; btn.innerHTML = orig;
             err.textContent = ex.message;
             err.hidden = false;
           }
@@ -689,10 +733,17 @@
         </div>`,
       onMount: (el, api) => {
         el.querySelector('[data-close]').onclick = () => api.close();
-        el.querySelector('[data-ok]').onclick = () => {
-          Store.updateRequest(reqId, { status: 'rejected' });
-          toast('Payment request rejected.', 'info');
-          api.close();
+        const okBtn = el.querySelector('[data-ok]');
+        okBtn.onclick = async () => {
+          okBtn.disabled = true; okBtn.innerHTML = `<span class="spinner"></span> Rejecting…`;
+          try {
+            await Store.updateRequest(reqId, { status: 'rejected' });
+            toast('Payment request rejected.', 'info');
+            api.close();
+          } catch (ex) {
+            toast(ex.message || 'Could not reject request.', 'error');
+            okBtn.disabled = false; okBtn.innerHTML = `${icon('x')} Reject`;
+          }
         };
       }
     });
