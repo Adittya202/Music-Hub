@@ -522,6 +522,11 @@
     });
   }
 
+  /* Courses currently being prepared — shown as "Coming Soon" to visitors & students
+     (Admin can still click them on Home to upload & organize videos ahead of launch). */
+  const COMING_SOON_IDS = new Set(['pl_220']);
+  function isComingSoon(course) { return !!course && COMING_SOON_IDS.has(course.id); }
+
   function renderLanding(user) {
     const uid = user ? user.id : null;
     if (homeState.userId !== uid) {
@@ -555,31 +560,36 @@
 
     grid.innerHTML = list.map(p => {
       const videos = Store.listVideos(p.id);
+      const soon = isComingSoon(p);
       const acc = user ? Auth.playlistAccess(user, p) : { state: 'locked', unlocked: 0, total: videos.length };
-      const unlocked = isAdmin || acc.state === 'full' || acc.state === 'partial';
+      const unlocked = isAdmin || (!soon && (acc.state === 'full' || acc.state === 'partial'));
       const selected = homeState.courseId === p.id;
       const lockChip = isAdmin
-        ? `<span class="badge badge-amber no-dot lock-chip">Manage</span>`
-        : acc.state === 'full' ? `<span class="badge badge-ok lock-chip">${icon('unlock')} Unlocked</span>`
-          : acc.state === 'partial' ? `<span class="badge badge-info lock-chip">${acc.unlocked}/${acc.total} unlocked</span>`
-            : acc.state === 'awaiting' ? `<span class="badge badge-warn lock-chip">${icon('lock')} Pending payment</span>`
-              : `<span class="badge badge-muted lock-chip">${icon('lock')} Locked</span>`;
+        ? `<span class="badge badge-amber no-dot lock-chip">${soon ? 'Coming Soon · Manage' : 'Manage'}</span>`
+        : soon
+          ? `<span class="badge badge-amber no-dot lock-chip">Coming Soon</span>`
+          : acc.state === 'full' ? `<span class="badge badge-ok lock-chip">${icon('unlock')} Unlocked</span>`
+            : acc.state === 'partial' ? `<span class="badge badge-info lock-chip">${acc.unlocked}/${acc.total} unlocked</span>`
+              : acc.state === 'awaiting' ? `<span class="badge badge-warn lock-chip">${icon('lock')} Pending payment</span>`
+                : `<span class="badge badge-muted lock-chip">${icon('lock')} Locked</span>`;
 
       const action = isAdmin
         ? `<span class="btn ${selected ? 'btn-ok' : 'btn-primary'}">${icon('film')} ${selected ? 'Viewing playlist' : 'Open playlist & upload'}</span>`
-        : isStudent && unlocked
-          ? `<span class="btn ${selected ? 'btn-ok' : 'btn-primary'}">${icon('play')} ${selected ? 'Viewing playlist' : 'Open playlist'}</span>`
-          : isStudent
-            ? `<span class="btn btn-bkash">${icon('lock')} Pay to unlock</span>`
-            : `<button class="btn btn-bkash" type="button" data-action="open-bkash" data-playlist="${esc(p.id)}">${icon('wallet')} Enroll via bKash</button>`;
+        : soon
+          ? `<button class="btn" type="button" disabled>${icon('bell')} Coming Soon</button>`
+          : isStudent && unlocked
+            ? `<span class="btn ${selected ? 'btn-ok' : 'btn-primary'}">${icon('play')} ${selected ? 'Viewing playlist' : 'Open playlist'}</span>`
+            : isStudent
+              ? `<span class="btn btn-bkash">${icon('lock')} Pay to unlock</span>`
+              : `<button class="btn btn-bkash" type="button" data-action="open-bkash" data-playlist="${esc(p.id)}">${icon('wallet')} Enroll via bKash</button>`;
 
-      const clickable = isAdmin || isStudent;
+      const clickable = isAdmin || (isStudent && !soon);
       return `
-        <article class="card course-card${clickable ? ` course-card-click${unlocked ? '' : ' is-locked-card'}${selected ? ' is-selected-card' : ''}` : ''}" ${clickable ? `data-home-course="${esc(p.id)}" role="button" tabindex="0"` : ''}>
+        <article class="card course-card${soon && !isAdmin ? ' is-locked-card' : ''}${clickable ? ` course-card-click${unlocked ? '' : ' is-locked-card'}${selected ? ' is-selected-card' : ''}` : ''}" ${clickable ? `data-home-course="${esc(p.id)}" role="button" tabindex="0"` : ''}>
           <div class="course-cover cover-${esc(p.cover)}">${illus(p.cover)}<span class="badge badge-amber no-dot">${esc(p.level)}</span>${lockChip}</div>
           <div class="course-body">
             <h3>${esc(p.title)}</h3>
-            <div class="course-meta"><span>${icon('film')} ${videos.length} video${videos.length === 1 ? '' : 's'}</span></div>
+            <div class="course-meta">${soon && !isAdmin ? `<span>${icon('bell')} Coming Soon</span>` : `<span>${icon('film')} ${videos.length} video${videos.length === 1 ? '' : 's'}</span>`}</div>
             <p>${esc(p.description)}</p>
             ${action}
           </div>
@@ -614,6 +624,14 @@
     }
 
     const isAdmin = user.role === 'admin';
+    if (!isAdmin && isComingSoon(course)) {
+      clearHomePlayer();
+      homeState.courseId = null;
+      panel.hidden = true;
+      panel.innerHTML = '';
+      toast(`${course.title} is coming soon!`, 'info');
+      return;
+    }
     const acc = Auth.playlistAccess(user, course);
     if (!isAdmin && acc.state !== 'full' && acc.state !== 'partial') {
       clearHomePlayer();
@@ -787,8 +805,10 @@
     const s = Store.getSettings();
     const user = Auth.currentUser();
     const student = user && user.role === 'student' ? user : null;
-    const pre = new Set(opts.playlists || (student ? [] : []));
+    const pre = new Set((opts.playlists || []).filter(id => !COMING_SOON_IDS.has(id)));
     const playlists = Store.listPlaylists();
+    const available = playlists.filter(p => !isComingSoon(p));
+    if (!pre.size && available.length === 1) pre.add(available[0].id);
     const isMerchant = /merchant/i.test(s.bkashAccountType);
 
     const body = `
@@ -817,7 +837,10 @@
         <label class="field"><span>Amount paid (৳) <b class="req">*</b></span><input name="amount" type="number" min="1" step="1" required value="${esc(s.courseFee)}"></label>
         <label class="field"><span>Email <small class="faint">(optional)</small></span><input name="email" type="email" autocomplete="email" value="${esc(student ? student.email : '')}"></label>
         <div class="field full"><span class="field-label">Courses you want</span>
-          <div class="check-list">${playlists.map(p => `<label class="check-tile"><input type="checkbox" name="requestedPlaylists[]" value="${esc(p.id)}" ${pre.has(p.id) ? 'checked' : ''}> ${esc(p.title)}</label>`).join('')}</div>
+          <div class="check-list">${playlists.map(p => isComingSoon(p)
+            ? `<label class="check-tile" style="opacity:.6;cursor:not-allowed"><input type="checkbox" disabled> ${esc(p.title)} <span class="badge badge-amber no-dot" style="margin-left:auto">Coming Soon</span></label>`
+            : `<label class="check-tile"><input type="checkbox" name="requestedPlaylists[]" value="${esc(p.id)}" ${pre.has(p.id) ? 'checked' : ''}> ${esc(p.title)}</label>`
+          ).join('')}</div>
         </div>
         <label class="field full"><span>Message <small class="faint">(optional)</small></span><textarea name="message" rows="2" maxlength="500" placeholder="Preferred batch, questions…"></textarea></label>
         <label class="check full"><input type="checkbox" name="confirm" required> <span>I have sent the money and the TrxID above is correct.</span></label>
@@ -840,7 +863,7 @@
           const origHTML = submitBtn.innerHTML;
           try {
             if (!data.confirm) throw new Error('Please confirm that you have sent the money.');
-            if (!data.requestedPlaylists.length && playlists.length) throw new Error('Choose at least one course (gitStrum101 or gitStrum220).');
+            if (!data.requestedPlaylists.length && available.length) throw new Error('Choose a course to enroll in.');
             submitBtn.disabled = true;
             submitBtn.innerHTML = `<span class="spinner"></span> Submitting to Supabase…`;
             const req = await Store.createRequest(Object.assign(data, { userId: student ? student.id : '' }));
@@ -963,6 +986,7 @@
           const panel = $('#home-playlist-panel');
           if (panel && !panel.hidden) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         } else if (user.role === 'student') {
+          if (isComingSoon(course)) { toast(`${course.title} is coming soon!`, 'info'); return; }
           const a = Auth.playlistAccess(user, course);
           if (a.state === 'full' || a.state === 'partial') {
             if (homeState.courseId !== course.id) clearHomePlayer();
@@ -1008,7 +1032,7 @@
     $, $$, esc, icon, illus, fmtDate, fmtDateTime, money, initials, fmtBytes, parseDuration, totalDuration,
     statusBadge, STATUS, readForm, copyText, downloadFile, brandMarkup,
     toast, openModal, closeAllModals, confirm: confirmDialog,
-    playerHTML, wirePlayer, mountVideoPlayer, revokePlayerBlob, youtubeThumb,
+    playerHTML, wirePlayer, mountVideoPlayer, revokePlayerBlob, youtubeThumb, isComingSoon,
     navigate, render, currentPath,
     openBkashModal, openLoginModal, logout, init
   };

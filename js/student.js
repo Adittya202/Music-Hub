@@ -57,13 +57,16 @@
     }[status];
 
     const courseRows = courses.map(c => {
+      const soon = UI.isComingSoon(c);
       const a = Auth.playlistAccess(user, c);
-      const badge = {
-        full: `<span class="badge badge-ok">${icon('unlock')} Unlocked</span>`,
-        partial: `<span class="badge badge-info">${a.unlocked}/${a.total} videos</span>`,
-        awaiting: `<span class="badge badge-warn">Pending payment</span>`,
-        locked: `<span class="badge badge-muted">${icon('lock')} Locked</span>`
-      }[a.state];
+      const badge = soon
+        ? `<span class="badge badge-amber no-dot">Coming Soon</span>`
+        : {
+          full: `<span class="badge badge-ok">${icon('unlock')} Unlocked</span>`,
+          partial: `<span class="badge badge-info">${a.unlocked}/${a.total} videos</span>`,
+          awaiting: `<span class="badge badge-warn">Pending payment</span>`,
+          locked: `<span class="badge badge-muted">${icon('lock')} Locked</span>`
+        }[a.state];
       return `
         <li>
           <div><strong>${esc(c.title)}</strong><small>${esc(c.level)}</small></div>
@@ -73,6 +76,7 @@
 
     const unlockedNames = courses
       .filter(c => {
+        if (UI.isComingSoon(c)) return false;
         const st = Auth.playlistAccess(user, c).state;
         return st === 'full' || st === 'partial';
       })
