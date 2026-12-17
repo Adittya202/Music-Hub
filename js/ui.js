@@ -918,6 +918,8 @@
 
   function logout() {
     Auth.logout();
+    clearHomePlayer();
+    const stu = $('#view-student'); if (stu) stu.innerHTML = '';
     closeAllModals();
     toast('You have been logged out.', 'info');
     navigate('/');
