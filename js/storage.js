@@ -45,6 +45,14 @@
       popup: false,
       text: 'Enrollment open for gitStrum101 & gitStrum220 — pay with bKash and get your gitStrum club login within 24 hours!',
       updatedAt: '2026-12-01T00:00:00.000Z'
+    },
+    taptap: {
+      enabled: true,
+      recipientName: 'Adittya Dey',
+      number: '+880 1707246499',
+      deliveryMethod: 'Mobile Wallet → bKash',
+      feeUsd: 2.99,
+      note: 'For International Students Only'
     }
   };
 
@@ -205,6 +213,11 @@
    * ------------------------------------------------------------------ */
   function mapSettingsRow(row) {
     if (!row) return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+    const rawAnn = row.announcement || {};
+    const ann = Object.assign({}, DEFAULT_SETTINGS.announcement, rawAnn);
+    delete ann._taptap;
+    const taptap = Object.assign({}, DEFAULT_SETTINGS.taptap, rawAnn._taptap || {});
+    taptap.feeUsd = Math.max(0.01, Number(taptap.feeUsd) || TAPTAP_FEE_USD);
     return {
       schoolName: row.school_name || DEFAULT_SETTINGS.schoolName,
       tagline: row.tagline || '',
@@ -216,7 +229,8 @@
       paymentNote: row.payment_note || '',
       contactPhone: row.contact_phone || '',
       contactEmail: row.contact_email || '',
-      announcement: Object.assign({}, DEFAULT_SETTINGS.announcement, row.announcement || {})
+      announcement: ann,
+      taptap
     };
   }
 
@@ -458,6 +472,14 @@
           next.announcement.updatedAt = nowISO();
         }
       }
+      next.taptap = Object.assign({}, DEFAULT_SETTINGS.taptap, s.taptap || {}, patch.taptap || {});
+      next.taptap.enabled = next.taptap.enabled !== false;
+      next.taptap.recipientName = String(next.taptap.recipientName || '').trim() || DEFAULT_SETTINGS.taptap.recipientName;
+      next.taptap.number = String(next.taptap.number || '').trim() || DEFAULT_SETTINGS.taptap.number;
+      next.taptap.deliveryMethod = String(next.taptap.deliveryMethod || '').trim() || DEFAULT_SETTINGS.taptap.deliveryMethod;
+      next.taptap.feeUsd = Math.max(0.01, Number(next.taptap.feeUsd) || TAPTAP_FEE_USD);
+      next.taptap.note = String(next.taptap.note || '').trim() || DEFAULT_SETTINGS.taptap.note;
+
       const row = {
         id: 1,
         school_name: next.schoolName,
@@ -470,7 +492,7 @@
         payment_note: next.paymentNote || '',
         contact_phone: next.contactPhone || '',
         contact_email: next.contactEmail || '',
-        announcement: next.announcement,
+        announcement: Object.assign({}, next.announcement, { _taptap: next.taptap }),
         next_ref: db.nextRef,
         updated_at: nowISO()
       };

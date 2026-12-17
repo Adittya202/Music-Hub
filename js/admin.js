@@ -391,7 +391,7 @@
           </fieldset>
 
           <fieldset class="form-grid">
-            <legend>bKash Payment</legend>
+            <legend>Local Payment (bKash — Bangladesh)</legend>
             <label class="field"><span>bKash number</span><input name="bkashNumber" type="text" value="${esc(s.bkashNumber)}"></label>
             <label class="field"><span>Account type</span>
               <select name="bkashAccountType">
@@ -402,6 +402,16 @@
             </label>
             <label class="field full"><span>Course fee (৳)</span><input name="courseFee" type="number" min="0" step="1" value="${esc(s.courseFee)}"></label>
             <label class="field full"><span>Payment note</span><input name="paymentNote" type="text" value="${esc(s.paymentNote)}"></label>
+          </fieldset>
+
+          <fieldset class="form-grid">
+            <legend>International Payment (TapTap Send)</legend>
+            <label class="check full"><input type="checkbox" name="taptapEnabled" ${(s.taptap || {}).enabled !== false ? 'checked' : ''}> <span>Enable TapTap Send for international students</span></label>
+            <label class="field"><span>Recipient name</span><input name="taptapRecipientName" type="text" value="${esc((s.taptap || {}).recipientName || 'Adittya Dey')}"></label>
+            <label class="field"><span>International number (with +880)</span><input name="taptapNumber" type="text" value="${esc((s.taptap || {}).number || '+880 1707246499')}"></label>
+            <label class="field"><span>Delivery method</span><input name="taptapDeliveryMethod" type="text" value="${esc((s.taptap || {}).deliveryMethod || 'Mobile Wallet → bKash')}"></label>
+            <label class="field"><span>Enrollment fee ($ USD)</span><input name="taptapFeeUsd" type="number" min="0.01" step="0.01" value="${esc(Number((s.taptap || {}).feeUsd || Store.TAPTAP_FEE_USD).toFixed(2))}"></label>
+            <label class="field full"><span>Badge / note</span><input name="taptapNote" type="text" value="${esc((s.taptap || {}).note || 'For International Students Only')}"></label>
           </fieldset>
 
           <fieldset class="form-grid">
@@ -439,6 +449,14 @@
               bkashAccountType: d.bkashAccountType,
               courseFee: Number(d.courseFee) || 0,
               paymentNote: d.paymentNote,
+              taptap: {
+                enabled: !!d.taptapEnabled,
+                recipientName: d.taptapRecipientName,
+                number: d.taptapNumber,
+                deliveryMethod: d.taptapDeliveryMethod,
+                feeUsd: Number(d.taptapFeeUsd) || Store.TAPTAP_FEE_USD,
+                note: d.taptapNote
+              },
               announcement: { enabled: !!d.annEnabled, text: d.annText }
             });
             toast('Site settings saved to Supabase.', 'success');

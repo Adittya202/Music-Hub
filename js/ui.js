@@ -810,14 +810,19 @@
     const available = playlists.filter(p => !isComingSoon(p));
     if (!pre.size && available.length === 1) pre.add(available[0].id);
     const isMerchant = /merchant/i.test(s.bkashAccountType);
-    const taptapFee = Store.TAPTAP_FEE_USD.toFixed(2);
-    const intlBkashCopy = /^\+?880/.test(Store.cleanPhone(s.bkashNumber))
-      ? '+' + Store.cleanPhone(s.bkashNumber).replace(/^\+/, '')
-      : '+880' + Store.cleanPhone(s.bkashNumber).replace(/^0/, '');
-    const intlBkashDisplay = intlBkashCopy.replace(/^\+880/, '+880 ');
-    const initialMethod = opts.method === 'taptap' ? 'taptap' : 'bkash';
+    const tt = s.taptap || {};
+    const taptapEnabled = tt.enabled !== false;
+    const taptapFee = Number(tt.feeUsd || Store.TAPTAP_FEE_USD).toFixed(2);
+    const taptapName = tt.recipientName || 'Adittya Dey';
+    const taptapDelivery = tt.deliveryMethod || 'Mobile Wallet → bKash';
+    const taptapNote = tt.note || 'For International Students Only';
+    const rawIntlNum = tt.number || ('+880 ' + Store.cleanPhone(s.bkashNumber).replace(/^0/, ''));
+    const intlBkashCopy = rawIntlNum.replace(/\s+/g, '');
+    const intlBkashDisplay = rawIntlNum;
+    const initialMethod = (taptapEnabled && opts.method === 'taptap') ? 'taptap' : 'bkash';
 
     const body = `
+      ${taptapEnabled ? `
       <div class="pay-method-tabs" role="tablist" aria-label="Payment method">
         <button class="pay-method-tab${initialMethod === 'bkash' ? ' active' : ''}" type="button" role="tab" aria-selected="${initialMethod === 'bkash'}" data-pay-tab="bkash">
           <span class="pm-title">${icon('wallet')} bKash</span>
@@ -825,9 +830,9 @@
         </button>
         <button class="pay-method-tab${initialMethod === 'taptap' ? ' active' : ''}" type="button" role="tab" aria-selected="${initialMethod === 'taptap'}" data-pay-tab="taptap">
           <span class="pm-title">${icon('wallet')} TapTap Send</span>
-          <span class="pm-sub">For International Students Only · $${taptapFee}</span>
+          <span class="pm-sub">${esc(taptapNote)} · $${taptapFee}</span>
         </button>
-      </div>
+      </div>` : ''}
 
       <div id="pay-panel-bkash" ${initialMethod === 'bkash' ? '' : 'hidden'}>
         <div class="bkash-card">
@@ -851,7 +856,7 @@
 
       <div id="pay-panel-taptap" ${initialMethod === 'taptap' ? '' : 'hidden'}>
         <div class="bkash-card taptap-card">
-          <div class="taptap-intl-pill">For International Students Only</div>
+          <div class="taptap-intl-pill">${esc(taptapNote)}</div>
           <div class="bk-row">
             <div>
               <div class="bk-label">Recipient bKash number (Bangladesh)</div>
@@ -860,19 +865,19 @@
             <button class="btn btn-sm" type="button" data-copy-intl-number>${icon('copy')} Copy number</button>
           </div>
           <div class="bk-row" style="margin-top:.65rem;padding-top:.65rem;border-top:1px solid rgba(255,255,255,.2)">
-            <div><span style="opacity:.85;font-size:.82rem">Recipient name</span><br><strong style="font-size:1.05rem">Adittya Dey</strong></div>
+            <div><span style="opacity:.85;font-size:.82rem">Recipient name</span><br><strong style="font-size:1.05rem">${esc(taptapName)}</strong></div>
             <button class="btn btn-sm" type="button" data-copy-name>${icon('copy')} Copy name</button>
           </div>
           <div class="bk-row" style="margin-top:.55rem">
             <span>Delivery method</span>
-            <strong>Mobile Wallet → bKash</strong>
+            <strong>${esc(taptapDelivery)}</strong>
           </div>
           <div class="bk-row" style="margin-top:.45rem"><span>International enrollment fee</span><strong style="font-size:1.25rem">$${taptapFee} USD</strong></div>
         </div>
         <ol class="pay-steps taptap-steps">
-          <li><span><strong>For International Students Only:</strong> Open the <strong>TapTap Send</strong> app and choose <strong>Bangladesh</strong> as the destination.</span></li>
-          <li><span>For <strong>Delivery method</strong>, choose <strong>Mobile Wallet → bKash</strong>.</span></li>
-          <li><span>Enter recipient name <strong>Adittya Dey</strong> and bKash number <strong>${esc(intlBkashDisplay)}</strong>, then send <strong>$${taptapFee}</strong>.</span></li>
+          <li><span><strong>${esc(taptapNote)}:</strong> Open the <strong>TapTap Send</strong> app and choose <strong>Bangladesh</strong> as the destination.</span></li>
+          <li><span>For <strong>Delivery method</strong>, choose <strong>${esc(taptapDelivery)}</strong>.</span></li>
+          <li><span>Enter recipient name <strong>${esc(taptapName)}</strong> and bKash number <strong>${esc(intlBkashDisplay)}</strong>, then send <strong>$${taptapFee}</strong>.</span></li>
           <li><span>Copy the <strong>Transfer ID / Reference</strong> from your TapTap Send confirmation receipt.</span></li>
           <li><span>Submit the form below. We verify your transfer and send your <strong>Login ID &amp; password</strong>${student ? ' / unlock your lessons' : ''}.</span></li>
         </ol>
@@ -909,7 +914,7 @@
           btn.addEventListener('click', () => copyText(intlBkashCopy));
         });
         $$('[data-copy-name]', el).forEach(btn => {
-          btn.addEventListener('click', () => copyText('Adittya Dey'));
+          btn.addEventListener('click', () => copyText(taptapName));
         });
         const form = el.querySelector('#bkash-form');
         const submitBtn = el.querySelector('#pay-submit-btn');
@@ -949,7 +954,7 @@
           inpAmount.step = isTT ? '0.01' : '1';
           inpAmount.value = isTT ? taptapFee : String(s.courseFee);
           lblConfirm.textContent = isTT
-            ? 'I have sent $2.99 via TapTap Send to the bKash number above and the reference ID is correct.'
+            ? `I have sent $${taptapFee} via TapTap Send to the bKash number above and the reference ID is correct.`
             : 'I have sent the money and the TrxID above is correct.';
           submitBtn.classList.toggle('btn-bkash', !isTT);
           submitBtn.classList.toggle('btn-taptap', isTT);
