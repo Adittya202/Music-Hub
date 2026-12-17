@@ -153,6 +153,23 @@ main { flex: 1; outline: none; }
 .site-footer { border-top: 1px solid var(--line); padding: 1.5rem 0; margin-top: 3rem; background: rgba(0, 0, 0, .15); }
 .footer-inner { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
 .footer-inner p { margin: 0; }
+.section-social { padding: 2.2rem 0 0; }
+.social-strip {
+  display: flex; align-items: center; justify-content: space-between; gap: 1.2rem; flex-wrap: wrap;
+  padding: 1.35rem 1.5rem; border-radius: var(--radius);
+  background: linear-gradient(180deg, rgba(255, 214, 160, .04), transparent 55%), var(--surface);
+  border: 1px solid var(--line); box-shadow: var(--shadow);
+}
+.social-links { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
+.social-btn {
+  display: inline-flex; align-items: center; gap: .5rem;
+  padding: .55rem .95rem; border-radius: 12px;
+  background: var(--bg-2); border: 1px solid var(--line-strong);
+  color: var(--text); font-weight: 600; font-size: .92rem;
+  text-decoration: none !important; transition: transform .15s, border-color .2s, color .2s, background .2s;
+}
+.social-btn:hover { transform: translateY(-2px); border-color: rgba(242, 165, 65, .6); color: var(--amber-2); background: rgba(242, 165, 65, .08); }
+.social-ico { width: 19px; height: 19px; fill: currentColor; stroke: none; flex: none; }
 
 /* ---------- 4. Buttons, badges, forms ---------- */
 .btn {
