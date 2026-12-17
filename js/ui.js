@@ -811,6 +811,10 @@
     if (!pre.size && available.length === 1) pre.add(available[0].id);
     const isMerchant = /merchant/i.test(s.bkashAccountType);
     const taptapFee = Store.TAPTAP_FEE_USD.toFixed(2);
+    const intlBkashCopy = /^\+?880/.test(Store.cleanPhone(s.bkashNumber))
+      ? '+' + Store.cleanPhone(s.bkashNumber).replace(/^\+/, '')
+      : '+880' + Store.cleanPhone(s.bkashNumber).replace(/^0/, '');
+    const intlBkashDisplay = intlBkashCopy.replace(/^\+880/, '+880 ');
     const initialMethod = opts.method === 'taptap' ? 'taptap' : 'bkash';
 
     const body = `
@@ -850,10 +854,10 @@
           <div class="taptap-intl-pill">For International Students Only</div>
           <div class="bk-row">
             <div>
-              <div class="bk-label">Recipient bKash number</div>
-              <div class="bk-number">${esc(s.bkashNumber)}</div>
+              <div class="bk-label">Recipient bKash number (Bangladesh)</div>
+              <div class="bk-number">${esc(intlBkashDisplay)}</div>
             </div>
-            <button class="btn btn-sm" type="button" data-copy-number>${icon('copy')} Copy number</button>
+            <button class="btn btn-sm" type="button" data-copy-intl-number>${icon('copy')} Copy number</button>
           </div>
           <div class="bk-row" style="margin-top:.65rem;padding-top:.65rem;border-top:1px solid rgba(255,255,255,.2)">
             <div><span style="opacity:.85;font-size:.82rem">Recipient name</span><br><strong style="font-size:1.05rem">Adittya Dey</strong></div>
@@ -868,7 +872,7 @@
         <ol class="pay-steps taptap-steps">
           <li><span><strong>For International Students Only:</strong> Open the <strong>TapTap Send</strong> app and choose <strong>Bangladesh</strong> as the destination.</span></li>
           <li><span>For <strong>Delivery method</strong>, choose <strong>Mobile Wallet → bKash</strong>.</span></li>
-          <li><span>Enter recipient name <strong>Adittya Dey</strong> and bKash number <strong>${esc(s.bkashNumber)}</strong>, then send <strong>$${taptapFee}</strong>.</span></li>
+          <li><span>Enter recipient name <strong>Adittya Dey</strong> and bKash number <strong>${esc(intlBkashDisplay)}</strong>, then send <strong>$${taptapFee}</strong>.</span></li>
           <li><span>Copy the <strong>Transfer ID / Reference</strong> from your TapTap Send confirmation receipt.</span></li>
           <li><span>Submit the form below. We verify your transfer and send your <strong>Login ID &amp; password</strong>${student ? ' / unlock your lessons' : ''}.</span></li>
         </ol>
@@ -900,6 +904,9 @@
       onMount: (el, api) => {
         $$('[data-copy-number]', el).forEach(btn => {
           btn.addEventListener('click', () => copyText(s.bkashNumber));
+        });
+        $$('[data-copy-intl-number]', el).forEach(btn => {
+          btn.addEventListener('click', () => copyText(intlBkashCopy));
         });
         $$('[data-copy-name]', el).forEach(btn => {
           btn.addEventListener('click', () => copyText('Adittya Dey'));
