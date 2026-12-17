@@ -334,7 +334,28 @@ legend { padding: 0 .4rem; color: var(--amber); font-weight: 700; font-size: .85
 .toast-x { background: none; border: 0; color: var(--faint); cursor: pointer; padding: 2px; display: grid; }
 .toast-x:hover { color: var(--text); }
 
-/* bKash modal */
+/* bKash & TapTap Send payment modal */
+.pay-method-tabs {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; margin-bottom: 1rem;
+}
+.pay-method-tab {
+  display: flex; flex-direction: column; align-items: flex-start; gap: .2rem;
+  padding: .75rem .95rem; border-radius: 14px; border: 1px solid var(--line-strong);
+  background: var(--bg-2); color: var(--muted); cursor: pointer; text-align: left;
+  transition: border-color .18s, background .18s, transform .12s;
+}
+.pay-method-tab:hover { border-color: rgba(255, 214, 160, .4); color: var(--text); }
+.pay-method-tab .pm-title { font-weight: 800; font-size: .98rem; color: var(--text); display: flex; align-items: center; gap: .45rem; }
+.pay-method-tab .pm-sub { font-size: .78rem; color: var(--faint); }
+.pay-method-tab.active[data-pay-tab="bkash"] {
+  border-color: rgba(226, 19, 110, .75); background: rgba(226, 19, 110, .14);
+}
+.pay-method-tab.active[data-pay-tab="taptap"] {
+  border-color: rgba(0, 196, 154, .75); background: rgba(0, 196, 154, .14);
+}
+.pay-method-tab.active .pm-sub { color: var(--text); opacity: .88; }
+@media (max-width: 560px) { .pay-method-tabs { grid-template-columns: 1fr; } }
+
 .bkash-card {
   position: relative; overflow: hidden; border-radius: 16px; padding: 1.1rem 1.2rem; color: #fff;
   background: radial-gradient(260px 160px at 100% 0, rgba(255, 255, 255, .2), transparent 70%), linear-gradient(135deg, #ff3d8f, var(--bkash) 50%, #8e0b45);
@@ -344,10 +365,26 @@ legend { padding: 0 .4rem; color: var(--amber); font-weight: 700; font-size: .85
 .bkash-card .bk-number { font-family: var(--mono); font-size: 1.7rem; font-weight: 800; letter-spacing: .04em; }
 .bkash-card .bk-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
 .bkash-card .btn { background: rgba(255, 255, 255, .18); color: #fff; border-color: rgba(255, 255, 255, .35); }
+.taptap-card {
+  background: radial-gradient(260px 160px at 100% 0, rgba(255, 255, 255, .2), transparent 70%), linear-gradient(135deg, #00c49a, #00897b 52%, #004d40);
+  box-shadow: 0 16px 40px -18px rgba(0, 168, 132, .85);
+}
+.taptap-intl-pill {
+  display: inline-flex; align-items: center; gap: .35rem; margin-bottom: .65rem;
+  padding: .24rem .65rem; border-radius: 999px; font-size: .72rem; font-weight: 800;
+  letter-spacing: .08em; text-transform: uppercase;
+  background: rgba(255, 255, 255, .2); border: 1px solid rgba(255, 255, 255, .35); color: #fff;
+}
+.btn-taptap {
+  background: linear-gradient(135deg, #00c49a, #00897b); color: #fff; border-color: rgba(0, 196, 154, .45);
+  box-shadow: 0 10px 24px -10px rgba(0, 168, 132, .85);
+}
+.btn-taptap:hover:not(:disabled) { filter: brightness(1.08); }
 .bkash-chip { display: inline-grid; place-items: center; padding: .35rem .7rem; border-radius: 10px; background: var(--bkash); color: #fff; font-weight: 900; letter-spacing: -.01em; font-size: 1rem; box-shadow: 0 8px 20px -8px rgba(226, 19, 110, .9); }
 .pay-steps { counter-reset: s; list-style: none; padding: 0; margin: 1rem 0 1.2rem; display: grid; gap: .55rem; }
 .pay-steps li { counter-increment: s; display: flex; gap: .7rem; font-size: .92rem; color: var(--muted); }
 .pay-steps li::before { content: counter(s); flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: rgba(226, 19, 110, .18); color: #ff8fbf; font-weight: 800; font-size: .78rem; }
+.pay-steps.taptap-steps li::before { background: rgba(0, 196, 154, .18); color: #5ef2d1; }
 .pay-steps strong { color: var(--text); }
 .success-panel { text-align: center; padding: 1rem 0 .5rem; }
 .success-panel .big-ico { width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; margin: 0 auto 1rem; background: rgba(76, 199, 130, .15); color: var(--ok); }

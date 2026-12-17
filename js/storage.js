@@ -150,10 +150,19 @@
    * Validation & Supabase client helpers
    * ------------------------------------------------------------------ */
   const LOGIN_RE = /^[a-zA-Z0-9._-]{3,32}$/;
+  const TAPTAP_FEE_USD = 2.99;
   function cleanPhone(p) { return String(p || '').replace(/[\s-]/g, ''); }
   function isValidBDPhone(p) { return /^(?:\+?88)?01[3-9]\d{8}$/.test(cleanPhone(p)); }
+  function isValidIntlPhone(p) { return /^\+?[0-9\s()-]{7,20}$/.test(String(p || '').trim()); }
   function cleanTrx(t) { return String(t || '').trim().toUpperCase().replace(/\s+/g, ''); }
   function isValidTrx(t) { return /^[A-Z0-9]{8,20}$/.test(cleanTrx(t)); }
+  function isValidTapTapRef(t) { return /^[A-Z0-9-]{4,30}$/.test(cleanTrx(t)); }
+  function isTapTapRequest(r) { return !!(r && /^TapTap:/i.test(String(r.senderNumber || ''))); }
+  function cleanSenderLabel(r) { return String((r && r.senderNumber) || '').replace(/^TapTap:\s*/i, ''); }
+  function formatRequestAmount(r) {
+    const n = Number((r && r.amount) || 0);
+    return isTapTapRequest(r) ? ('$' + (n / 100).toFixed(2)) : ('৳' + n.toLocaleString('en-IN'));
+  }
   function need(cond, message) { if (!cond) throw new Error(message); }
 
   function sb() {
@@ -421,7 +430,20 @@
     on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
 
     uid, todayISO, generatePassword, sha256, extractYouTubeId,
-    cleanPhone, isValidBDPhone, cleanTrx, isValidTrx,
+    TAPTAP_FEE_USD,
+    cleanPhone, isValidBDPhone, isValidIntlPhone, cleanTrx, isValidTrx, isValidTapTapRef,
+    isTapTapRequest, cleanSenderLabel, formatRequestAmount,
+    formatUserPaymentAmount(user) {
+      const p = (user && user.payment) || {};
+      if (!p.amount) return '—';
+      const match = db.paymentRequests.find(r =>
+        isTapTapRequest(r) && (
+          (r.userId && user && r.userId === user.id) ||
+          (p.trxId && cleanTrx(r.trxId) === cleanTrx(p.trxId))
+        )
+      );
+      return match ? ('$' + (Number(p.amount) / 100).toFixed(2)) : ('৳' + Number(p.amount).toLocaleString('en-IN'));
+    },
 
     /* ---------- Settings ---------- */
     getSettings() { return db.settings; },
@@ -820,27 +842,35 @@
     },
 
     async createRequest(data) {
+      const isTapTap = data.paymentMethod === 'taptap';
       need(String(data.name || '').trim().length >= 2, 'Please enter your full name.');
-      need(isValidBDPhone(data.phone), 'Please enter a valid Bangladeshi mobile number (e.g. 01712-345678).');
-      need(isValidBDPhone(data.senderNumber), 'Please enter the bKash number you sent the money from.');
-      need(isValidTrx(data.trxId), 'TrxID should be 8–20 letters/numbers, exactly as in your bKash SMS.');
-      need(Number(data.amount) > 0, 'Please enter the amount you paid.');
+      if (isTapTap) {
+        need(isValidIntlPhone(data.phone), 'Please enter a valid international phone number with country code (e.g. +1 415 555 0199).');
+        need(String(data.senderNumber || '').trim().length >= 2, 'Please enter the TapTap Send account name, phone, or email you sent from.');
+        need(isValidTapTapRef(data.trxId), 'Please enter a valid TapTap Send transfer reference / ID (4–30 letters or numbers).');
+        need(Number(data.amount) > 0, 'Please enter the USD amount you sent.');
+      } else {
+        need(isValidBDPhone(data.phone), 'Please enter a valid Bangladeshi mobile number (e.g. 01712-345678).');
+        need(isValidBDPhone(data.senderNumber), 'Please enter the bKash number you sent the money from.');
+        need(isValidTrx(data.trxId), 'TrxID should be 8–20 letters/numbers, exactly as in your bKash SMS.');
+        need(Number(data.amount) > 0, 'Please enter the amount you paid.');
+      }
       const trxId = cleanTrx(data.trxId);
 
       // Check duplicate TrxID against fresh DB before inserting
-      const dupes = unwrap(await sb().from('bkash_requests').select('id, status').eq('trx_id', trxId).neq('status', 'rejected'), 'Could not verify TrxID.') || [];
-      need(!dupes.length, 'This TrxID has already been submitted. If you think this is a mistake, contact us.');
+      const dupes = unwrap(await sb().from('bkash_requests').select('id, status').eq('trx_id', trxId).neq('status', 'rejected'), 'Could not verify transaction reference.') || [];
+      need(!dupes.length, 'This Transaction / Reference ID has already been submitted. If you think this is a mistake, contact us.');
 
       const refNum = db.nextRef++;
       const row = {
         id: uid('req'),
         ref: `GS-${refNum}`,
         name: data.name.trim(),
-        phone: cleanPhone(data.phone),
+        phone: isTapTap ? String(data.phone || '').trim() : cleanPhone(data.phone),
         email: (data.email || '').trim(),
-        sender_number: cleanPhone(data.senderNumber),
+        sender_number: isTapTap ? ('TapTap: ' + String(data.senderNumber || '').trim().slice(0, 80)) : cleanPhone(data.senderNumber),
         trx_id: trxId,
-        amount: Number(data.amount),
+        amount: isTapTap ? Math.round(Number(data.amount) * 100) : Math.round(Number(data.amount)),
         requested_playlists: arr(data.requestedPlaylists).filter(id => this.getPlaylist(id)),
         message: (data.message || '').trim().slice(0, 500),
         user_id: data.userId || '',
@@ -848,7 +878,7 @@
         admin_note: '',
         created_at: nowISO()
       };
-      const saved = unwrap(await sb().from('bkash_requests').insert(row).select().single(), 'Could not submit bKash payment proof.');
+      const saved = unwrap(await sb().from('bkash_requests').insert(row).select().single(), 'Could not submit payment proof.');
       try { await sb().from('site_settings').update({ next_ref: db.nextRef }).eq('id', 1); } catch (e) { /* non-critical */ }
       const mapped = mapRequestRow(saved);
       db.paymentRequests.unshift(mapped);

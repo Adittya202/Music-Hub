@@ -53,7 +53,7 @@
 
     const payCallout = {
       paid: `<div class="callout ok">${icon('check')}<p>Your payment is verified with <strong>lifetime access</strong> to your enrolled courses.</p></div>`,
-      pending: `<div class="callout warn">${icon('bell')}<p>Your bKash payment is pending verification. Courses unlock for lifetime once approved.</p></div>`
+      pending: `<div class="callout warn">${icon('bell')}<p>Your payment is pending verification. Courses unlock for lifetime once approved.</p></div>`
     }[status];
 
     const courseRows = courses.map(c => {
@@ -110,13 +110,13 @@
             <h3>${icon('wallet')} Payment status</h3>
             <div class="status-big">${statusBadge(status)}</div>
             <dl class="kv">
-              <dt>bKash TrxID</dt><dd class="mono">${esc(p.trxId || '—')}</dd>
+              <dt>Payment ID / TrxID</dt><dd class="mono">${esc(p.trxId || '—')}</dd>
               <dt>Last payment</dt><dd>${fmtDate(p.lastPaymentDate)}</dd>
-              <dt>Amount</dt><dd>${p.amount ? money(p.amount) : '—'}</dd>
+              <dt>Amount</dt><dd>${esc(Store.formatUserPaymentAmount(user))}</dd>
             </dl>
             ${payCallout}
             ${pendingReq ? `<p class="small muted" style="margin-top:.8rem">${icon('info')} Proof <code>${esc(pendingReq.trxId)}</code> submitted ${fmtDateTime(pendingReq.createdAt)} — awaiting verification.</p>` : ''}
-            ${status !== 'paid' ? `<div class="row" style="margin-top:1rem"><button class="btn btn-bkash" type="button" data-action="open-bkash">${icon('wallet')} Submit bKash payment proof</button></div>` : ''}
+            ${status !== 'paid' ? `<div class="row" style="margin-top:1rem"><button class="btn btn-bkash" type="button" data-action="open-bkash">${icon('wallet')} Submit payment proof (bKash / TapTap)</button></div>` : ''}
           </article>
 
           <article class="card" id="dash-courses">
@@ -564,7 +564,7 @@
       const btn = e.target.querySelector('button[type="submit"]');
       const d = readForm(e.target);
       if (!d.displayName) { toast('Display name cannot be empty.', 'error'); return; }
-      if (d.phone && !Store.isValidBDPhone(d.phone)) { toast('Please enter a valid Bangladeshi mobile number.', 'error'); return; }
+      if (d.phone && !Store.isValidIntlPhone(d.phone)) { toast('Please enter a valid mobile number (include country code for international numbers).', 'error'); return; }
       if (d.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email)) { toast('Please enter a valid email address.', 'error'); return; }
       const patch = { displayName: d.displayName, phone: d.phone, email: d.email };
       if (isAdmin) patch.name = d.name;

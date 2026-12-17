@@ -345,7 +345,7 @@
       html = `
         <a class="nav-link${is('/')}" href="#/">${icon('grid')} Home</a>
         <button class="nav-link" type="button" data-action="scroll" data-target="#courses">${icon('music')} Courses</button>
-        <button class="nav-link" type="button" data-action="open-bkash">${icon('wallet')} Enroll with bKash</button>
+        <button class="nav-link" type="button" data-action="open-bkash">${icon('wallet')} Enroll</button>
         <button class="btn btn-primary btn-sm" type="button" data-action="open-login">${icon('user')} Login</button>`;
     } else if (user.role === 'admin') {
       html = `
@@ -541,7 +541,7 @@
       cta.innerHTML = '';
     } else {
       cta.hidden = false;
-      cta.innerHTML = `<button class="btn btn-bkash btn-lg" type="button" data-action="open-bkash">${icon('wallet')} Enroll with bKash</button>
+      cta.innerHTML = `<button class="btn btn-bkash btn-lg" type="button" data-action="open-bkash">${icon('wallet')} Enroll (bKash / TapTap)</button>
         <button class="btn btn-lg" type="button" data-action="open-login">${icon('user')} Student / Admin login</button>`;
     }
 
@@ -581,7 +581,7 @@
             ? `<span class="btn ${selected ? 'btn-ok' : 'btn-primary'}">${icon('play')} ${selected ? 'Viewing playlist' : 'Open playlist'}</span>`
             : isStudent
               ? `<span class="btn btn-bkash">${icon('lock')} Pay to unlock</span>`
-              : `<button class="btn btn-bkash" type="button" data-action="open-bkash" data-playlist="${esc(p.id)}">${icon('wallet')} Enroll via bKash</button>`;
+              : `<button class="btn btn-bkash" type="button" data-action="open-bkash" data-playlist="${esc(p.id)}">${icon('wallet')} Enroll (bKash / TapTap)</button>`;
 
       const clickable = isAdmin || (isStudent && !soon);
       return `
@@ -798,7 +798,7 @@
   }
 
   /* ------------------------------------------------------------------ *
-   * Manual bKash payment modal
+   * Manual Payment Modal (bKash for Bangladesh + TapTap Send for Intl)
    * ------------------------------------------------------------------ */
   function openBkashModal(opts) {
     opts = opts || {};
@@ -810,31 +810,69 @@
     const available = playlists.filter(p => !isComingSoon(p));
     if (!pre.size && available.length === 1) pre.add(available[0].id);
     const isMerchant = /merchant/i.test(s.bkashAccountType);
+    const taptapFee = Store.TAPTAP_FEE_USD.toFixed(2);
+    const initialMethod = opts.method === 'taptap' ? 'taptap' : 'bkash';
 
     const body = `
-      <div class="bkash-card">
-        <div class="bk-row">
-          <div>
-            <div class="bk-label">bKash ${esc(s.bkashAccountType)} number</div>
-            <div class="bk-number" id="bk-number">${esc(s.bkashNumber)}</div>
-          </div>
-          <button class="btn btn-sm" type="button" data-copy-number>${icon('copy')} Copy</button>
-        </div>
-        <div class="bk-row" style="margin-top:.6rem"><span>Course fee</span><strong style="font-size:1.25rem">${money(s.courseFee)}</strong></div>
+      <div class="pay-method-tabs" role="tablist" aria-label="Payment method">
+        <button class="pay-method-tab${initialMethod === 'bkash' ? ' active' : ''}" type="button" role="tab" aria-selected="${initialMethod === 'bkash'}" data-pay-tab="bkash">
+          <span class="pm-title">${icon('wallet')} bKash</span>
+          <span class="pm-sub">Bangladesh · ${money(s.courseFee)}</span>
+        </button>
+        <button class="pay-method-tab${initialMethod === 'taptap' ? ' active' : ''}" type="button" role="tab" aria-selected="${initialMethod === 'taptap'}" data-pay-tab="taptap">
+          <span class="pm-title">${icon('wallet')} TapTap Send</span>
+          <span class="pm-sub">For International Students Only · $${taptapFee}</span>
+        </button>
       </div>
-      <ol class="pay-steps">
-        <li><span>Open the bKash app (or dial *247#) and choose <strong>${isMerchant ? 'Payment' : 'Send Money'}</strong>.</span></li>
-        <li><span>Enter <strong>${esc(s.bkashNumber)}</strong> and the amount <strong>${money(s.courseFee)}</strong>.</span></li>
-        <li><span>Reference: write your <strong>name or phone number</strong>. ${esc(s.paymentNote)}</span></li>
-        <li><span>Copy the <strong>Transaction ID (TrxID)</strong> from the confirmation SMS — it looks like <code>9BX7K2LQ1A</code>.</span></li>
-        <li><span>Submit the form below. We verify it and send your <strong>Login ID &amp; password</strong>${student ? ' / unlock your lessons' : ''}.</span></li>
-      </ol>
+
+      <div id="pay-panel-bkash" ${initialMethod === 'bkash' ? '' : 'hidden'}>
+        <div class="bkash-card">
+          <div class="bk-row">
+            <div>
+              <div class="bk-label">bKash ${esc(s.bkashAccountType)} number</div>
+              <div class="bk-number" id="bk-number">${esc(s.bkashNumber)}</div>
+            </div>
+            <button class="btn btn-sm" type="button" data-copy-number>${icon('copy')} Copy</button>
+          </div>
+          <div class="bk-row" style="margin-top:.6rem"><span>Enrollment fee</span><strong style="font-size:1.25rem">${money(s.courseFee)}</strong></div>
+        </div>
+        <ol class="pay-steps">
+          <li><span>Open the bKash app (or dial *247#) and choose <strong>${isMerchant ? 'Payment' : 'Send Money'}</strong>.</span></li>
+          <li><span>Enter <strong>${esc(s.bkashNumber)}</strong> and the amount <strong>${money(s.courseFee)}</strong>.</span></li>
+          <li><span>Reference: write your <strong>name or phone number</strong>. ${esc(s.paymentNote)}</span></li>
+          <li><span>Copy the <strong>Transaction ID (TrxID)</strong> from the confirmation SMS — it looks like <code>9BX7K2LQ1A</code>.</span></li>
+          <li><span>Submit the form below. We verify it and send your <strong>Login ID &amp; password</strong>${student ? ' / unlock your lessons' : ''}.</span></li>
+        </ol>
+      </div>
+
+      <div id="pay-panel-taptap" ${initialMethod === 'taptap' ? '' : 'hidden'}>
+        <div class="bkash-card taptap-card">
+          <div class="taptap-intl-pill">For International Students Only</div>
+          <div class="bk-row">
+            <div>
+              <div class="bk-label">Send via TapTap Send → Bangladesh (bKash ${esc(s.bkashAccountType)})</div>
+              <div class="bk-number">${esc(s.bkashNumber)}</div>
+            </div>
+            <button class="btn btn-sm" type="button" data-copy-number>${icon('copy')} Copy</button>
+          </div>
+          <div class="bk-row" style="margin-top:.6rem"><span>International enrollment fee</span><strong style="font-size:1.25rem">$${taptapFee} USD</strong></div>
+        </div>
+        <ol class="pay-steps taptap-steps">
+          <li><span><strong>For International Students Only:</strong> Open the <strong>TapTap Send</strong> app and choose <strong>Bangladesh</strong> as the destination.</span></li>
+          <li><span>Select <strong>bKash</strong> as the mobile wallet and enter our bKash number <strong>${esc(s.bkashNumber)}</strong>.</span></li>
+          <li><span>Send <strong>$${taptapFee}</strong> as the enrollment fee to our bKash account.</span></li>
+          <li><span>Copy the <strong>Transfer ID / Reference</strong> from your TapTap Send confirmation receipt.</span></li>
+          <li><span>Submit the form below. We verify your transfer and send your <strong>Login ID &amp; password</strong>${student ? ' / unlock your lessons' : ''}.</span></li>
+        </ol>
+      </div>
+
       <form id="bkash-form" class="form-grid" novalidate>
+        <input type="hidden" name="paymentMethod" id="pay-method-input" value="${initialMethod}">
         <label class="field"><span>Full name <b class="req">*</b></span><input name="name" type="text" autocomplete="name" required value="${esc(student ? student.name : '')}" ${student ? 'readonly' : ''}></label>
-        <label class="field"><span>Mobile number <b class="req">*</b></span><input name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="01XXXXXXXXX" required value="${esc(student ? student.phone : '')}"></label>
-        <label class="field"><span>bKash sender number <b class="req">*</b></span><input name="senderNumber" type="tel" inputmode="tel" placeholder="Number you paid from" required></label>
-        <label class="field"><span>bKash TrxID <b class="req">*</b></span><input name="trxId" type="text" placeholder="e.g. 9BX7K2LQ1A" autocapitalize="characters" spellcheck="false" required style="text-transform:uppercase;font-family:var(--mono)"></label>
-        <label class="field"><span>Amount paid (৳) <b class="req">*</b></span><input name="amount" type="number" min="1" step="1" required value="${esc(s.courseFee)}"></label>
+        <label class="field"><span id="lbl-phone">Mobile number <b class="req">*</b></span><input name="phone" id="inp-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="01XXXXXXXXX" required value="${esc(student ? student.phone : '')}"></label>
+        <label class="field"><span id="lbl-sender">bKash sender number <b class="req">*</b></span><input name="senderNumber" id="inp-sender" type="tel" inputmode="tel" placeholder="Number you paid from" required></label>
+        <label class="field"><span id="lbl-trx">bKash TrxID <b class="req">*</b></span><input name="trxId" id="inp-trx" type="text" placeholder="e.g. 9BX7K2LQ1A" autocapitalize="characters" spellcheck="false" required style="text-transform:uppercase;font-family:var(--mono)"></label>
+        <label class="field"><span id="lbl-amount">Amount paid (৳) <b class="req">*</b></span><input name="amount" id="inp-amount" type="number" min="1" step="1" required value="${esc(s.courseFee)}"></label>
         <label class="field"><span>Email <small class="faint">(optional)</small></span><input name="email" type="email" autocomplete="email" value="${esc(student ? student.email : '')}"></label>
         <div class="field full"><span class="field-label">Courses you want</span>
           <div class="check-list">${playlists.map(p => isComingSoon(p)
@@ -843,21 +881,70 @@
           ).join('')}</div>
         </div>
         <label class="field full"><span>Message <small class="faint">(optional)</small></span><textarea name="message" rows="2" maxlength="500" placeholder="Preferred batch, questions…"></textarea></label>
-        <label class="check full"><input type="checkbox" name="confirm" required> <span>I have sent the money and the TrxID above is correct.</span></label>
+        <label class="check full"><input type="checkbox" name="confirm" required> <span id="lbl-confirm">I have sent the money and the TrxID above is correct.</span></label>
         <div class="form-error full" id="bkash-error" hidden></div>
-        <div class="full"><button class="btn btn-bkash btn-block btn-lg" type="submit">${icon('upload')} Submit Payment Proof / Request Credentials</button></div>
+        <div class="full"><button class="btn btn-bkash btn-block btn-lg" id="pay-submit-btn" type="submit">${icon('upload')} Submit Payment Proof / Request Credentials</button></div>
       </form>`;
 
     openModal({
-      kicker: student ? 'Unlock another course' : 'Manual bKash enrollment',
-      title: `Pay ${s.schoolName} with bKash`, size: 'lg', body,
+      kicker: student ? 'Unlock another course' : 'Course enrollment · bKash or TapTap Send',
+      title: `Enroll in ${s.schoolName}`, size: 'lg', body,
       onMount: (el, api) => {
-        el.querySelector('[data-copy-number]').addEventListener('click', () => copyText(s.bkashNumber));
+        $$('[data-copy-number]', el).forEach(btn => {
+          btn.addEventListener('click', () => copyText(s.bkashNumber));
+        });
         const form = el.querySelector('#bkash-form');
-        const submitBtn = form.querySelector('button[type="submit"]');
+        const submitBtn = el.querySelector('#pay-submit-btn');
+        const methodInput = el.querySelector('#pay-method-input');
+        const panelBkash = el.querySelector('#pay-panel-bkash');
+        const panelTaptap = el.querySelector('#pay-panel-taptap');
+        const lblPhone = el.querySelector('#lbl-phone');
+        const inpPhone = el.querySelector('#inp-phone');
+        const lblSender = el.querySelector('#lbl-sender');
+        const inpSender = el.querySelector('#inp-sender');
+        const lblTrx = el.querySelector('#lbl-trx');
+        const inpTrx = el.querySelector('#inp-trx');
+        const lblAmount = el.querySelector('#lbl-amount');
+        const inpAmount = el.querySelector('#inp-amount');
+        const lblConfirm = el.querySelector('#lbl-confirm');
+        const err = el.querySelector('#bkash-error');
+
+        function applyMethod(m) {
+          const isTT = m === 'taptap';
+          methodInput.value = isTT ? 'taptap' : 'bkash';
+          panelBkash.hidden = isTT;
+          panelTaptap.hidden = !isTT;
+          $$('[data-pay-tab]', el).forEach(tab => {
+            const on = tab.dataset.payTab === (isTT ? 'taptap' : 'bkash');
+            tab.classList.toggle('active', on);
+            tab.setAttribute('aria-selected', on ? 'true' : 'false');
+          });
+          lblPhone.innerHTML = isTT ? 'Phone / WhatsApp (with country code) <b class="req">*</b>' : 'Mobile number <b class="req">*</b>';
+          inpPhone.placeholder = isTT ? 'e.g. +1 415 555 0199' : '01XXXXXXXXX';
+          lblSender.innerHTML = isTT ? 'TapTap Send account (name or phone) <b class="req">*</b>' : 'bKash sender number <b class="req">*</b>';
+          inpSender.type = isTT ? 'text' : 'tel';
+          inpSender.placeholder = isTT ? 'Name or phone used on TapTap Send' : 'Number you paid from';
+          lblTrx.innerHTML = isTT ? 'TapTap Transfer ID / Reference <b class="req">*</b>' : 'bKash TrxID <b class="req">*</b>';
+          inpTrx.placeholder = isTT ? 'e.g. TT8492014' : 'e.g. 9BX7K2LQ1A';
+          lblAmount.innerHTML = isTT ? 'Amount sent ($ USD) <b class="req">*</b>' : 'Amount paid (৳) <b class="req">*</b>';
+          inpAmount.min = isTT ? '0.01' : '1';
+          inpAmount.step = isTT ? '0.01' : '1';
+          inpAmount.value = isTT ? taptapFee : String(s.courseFee);
+          lblConfirm.textContent = isTT
+            ? 'I have sent $2.99 via TapTap Send to the bKash number above and the reference ID is correct.'
+            : 'I have sent the money and the TrxID above is correct.';
+          submitBtn.classList.toggle('btn-bkash', !isTT);
+          submitBtn.classList.toggle('btn-taptap', isTT);
+          err.hidden = true;
+        }
+
+        $$('[data-pay-tab]', el).forEach(tab => {
+          tab.addEventListener('click', () => applyMethod(tab.dataset.payTab));
+        });
+        applyMethod(initialMethod);
+
         form.addEventListener('submit', async e => {
           e.preventDefault();
-          const err = el.querySelector('#bkash-error');
           const data = readForm(form);
           err.hidden = true;
           const origHTML = submitBtn.innerHTML;
@@ -867,11 +954,12 @@
             submitBtn.disabled = true;
             submitBtn.innerHTML = `<span class="spinner"></span> Submitting to Supabase…`;
             const req = await Store.createRequest(Object.assign(data, { userId: student ? student.id : '' }));
+            const methodLabel = Store.isTapTapRequest(req) ? 'TapTap Send (International)' : 'bKash';
             api.setBody(`
               <div class="success-panel">
                 <div class="big-ico">${icon('check')}</div>
                 <h3>Payment proof received!</h3>
-                <p class="muted">Reference <strong>${esc(req.ref)}</strong> · TrxID <code>${esc(req.trxId)}</code> · ${money(req.amount)}</p>
+                <p class="muted">Reference <strong>${esc(req.ref)}</strong> · ${methodLabel} · ID <code>${esc(req.trxId)}</code> · <strong>${esc(Store.formatRequestAmount(req))}</strong></p>
                 <p class="muted">${student ? 'Your lessons will unlock as soon as the admin verifies this payment.' : `We'll verify it and send your gitStrum club Login ID &amp; password to <strong>${esc(req.phone)}</strong>${req.email ? ' / ' + esc(req.email) : ''}.`}</p>
                 <button class="btn btn-primary" type="button" data-done>Done</button>
               </div>`);
@@ -907,7 +995,7 @@
           <label class="check"><input type="checkbox" name="remember" checked> <span>Keep me signed in on this device</span></label>
           <div class="form-error" id="login-error" hidden></div>
           <button class="btn btn-primary btn-block" type="submit">${icon('key')} Log in</button>
-          <p class="small muted" style="text-align:center;margin:0">New student? <button class="link-btn" type="button" data-to-bkash>Enroll with bKash</button> to get your Login ID.</p>
+          <p class="small muted" style="text-align:center;margin:0">New student? <button class="link-btn" type="button" data-to-bkash>Enroll with bKash or TapTap</button> to get your Login ID.</p>
         </form>
         ${showDemo ? `<details class="demo-hint"><summary>Demo accounts</summary><p class="muted">Admin: <code>admin</code> / <code>admin123</code><br>Student (active): <code>rahim</code> / <code>student123</code><br>Student (pending): <code>nadia</code> / <code>student123</code></p><p class="faint small">This hint disappears once the admin password is changed.</p></details>` : ''}`,
       onMount: (el, api) => {

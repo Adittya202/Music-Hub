@@ -42,6 +42,7 @@
     const reqRows = visibleReqs.map(r => {
       const badgeCls = r.status === 'approved' ? 'ok' : r.status === 'rejected' ? 'bad' : 'warn';
       const badgeLbl = r.status === 'approved' ? 'Approved' : r.status === 'rejected' ? 'Rejected' : 'Pending';
+      const isTapTap = Store.isTapTapRequest(r);
       const courses = r.requestedPlaylists.map(pid => {
         const p = Store.getPlaylist(pid);
         return p ? p.title : pid;
@@ -54,12 +55,13 @@
             <small>${esc(r.phone)} · ${esc(r.ref)} · ${fmtDateTime(r.createdAt)}</small>
           </td>
           <td data-label="Course"><strong>${esc(courses)}</strong></td>
-          <td data-label="bKash Proof">
+          <td data-label="Payment Proof">
             <span class="row">
+              ${isTapTap ? `<span class="badge badge-info no-dot">TapTap · Intl</span>` : `<span class="badge badge-muted no-dot">bKash</span>`}
               <code class="mono">${esc(r.trxId)}</code>
-              <button class="icon-btn sm" type="button" title="Copy TrxID" data-adm="copy-trx" data-val="${esc(r.trxId)}">${icon('copy')}</button>
+              <button class="icon-btn sm" type="button" title="Copy ID" data-adm="copy-trx" data-val="${esc(r.trxId)}">${icon('copy')}</button>
             </span>
-            <small>${money(r.amount)} from ${esc(r.senderNumber)}</small>
+            <small>${esc(Store.formatRequestAmount(r))} from ${esc(Store.cleanSenderLabel(r))}</small>
           </td>
           <td data-label="Status"><span class="badge badge-${badgeCls}">${badgeLbl}</span></td>
           <td class="actions">
@@ -118,10 +120,10 @@
         </header>
 
         <div class="stack" style="display:grid;gap:1.25rem">
-          <!-- bKash Payment Requests -->
+          <!-- Payment Requests (bKash & TapTap Send) -->
           <article class="card">
             <div class="row-between" style="margin-bottom:.9rem">
-              <h3 style="margin:0">${icon('wallet')} bKash Payment Requests ${newReqs.length ? `<span class="count">${newReqs.length}</span>` : ''}</h3>
+              <h3 style="margin:0">${icon('wallet')} Payment Requests (bKash &amp; TapTap) ${newReqs.length ? `<span class="count">${newReqs.length}</span>` : ''}</h3>
               <div class="row">
                 <button class="chip${state.reqFilter === 'new' ? ' active' : ''}" type="button" data-adm="req-filter" data-filter="new">Pending (${newReqs.length})</button>
                 <button class="chip${state.reqFilter === 'all' ? ' active' : ''}" type="button" data-adm="req-filter" data-filter="all">All (${allReqs.length})</button>
@@ -131,11 +133,11 @@
         : visibleReqs.length ? `
                 <div class="table-wrap">
                   <table class="table stack-sm">
-                    <thead><tr><th>Applicant</th><th>Course</th><th>bKash TrxID</th><th>Status</th><th style="text-align:right">Actions</th></tr></thead>
+                    <thead><tr><th>Applicant</th><th>Course</th><th>Payment Proof</th><th>Status</th><th style="text-align:right">Actions</th></tr></thead>
                     <tbody>${reqRows}</tbody>
                   </table>
                 </div>`
-          : `<div class="empty">${icon('check')}<p>No ${state.reqFilter === 'new' ? 'pending ' : ''}bKash payment requests.</p></div>`}
+          : `<div class="empty">${icon('check')}<p>No ${state.reqFilter === 'new' ? 'pending ' : ''}payment requests.</p></div>`}
           </article>
 
           <!-- Enrolled Students & Courses -->
@@ -690,15 +692,16 @@
     const defaultMode = matched ? 'existing' : 'new';
     const courses = Store.listPlaylists();
     const pre = new Set(r.requestedPlaylists);
+    const isTapTap = Store.isTapTapRequest(r);
 
     openModal({
-      kicker: `Verify ${r.ref}`,
-      title: `Approve bKash payment — ${r.name}`,
+      kicker: `Verify ${r.ref}${isTapTap ? ' · TapTap Send (International)' : ' · bKash'}`,
+      title: `Approve ${isTapTap ? 'TapTap Send' : 'bKash'} payment — ${r.name}`,
       size: 'lg',
       body: `
         <div class="callout ok" style="margin-bottom:1rem">
           ${icon('wallet')}
-          <p>TrxID <code class="mono">${esc(r.trxId)}</code> · <strong>${money(r.amount)}</strong> from <strong>${esc(r.senderNumber)}</strong></p>
+          <p>${isTapTap ? '<strong>TapTap Send (International)</strong> · Ref' : 'TrxID'} <code class="mono">${esc(r.trxId)}</code> · <strong>${esc(Store.formatRequestAmount(r))}</strong> from <strong>${esc(Store.cleanSenderLabel(r))}</strong></p>
         </div>
         <form id="approve-form" class="form-grid" novalidate>
           <div class="field full">
@@ -793,7 +796,7 @@
       title: `Reject request from ${r.name}`,
       size: 'sm',
       body: `
-        <p class="muted small">TrxID <code>${esc(r.trxId)}</code> · ${money(r.amount)}</p>
+        <p class="muted small">${Store.isTapTapRequest(r) ? 'TapTap Ref' : 'TrxID'} <code>${esc(r.trxId)}</code> · ${esc(Store.formatRequestAmount(r))}</p>
         <div class="modal-actions">
           <button class="btn btn-ghost" type="button" data-close>Cancel</button>
           <button class="btn btn-danger" type="button" data-ok>${icon('x')} Reject</button>
